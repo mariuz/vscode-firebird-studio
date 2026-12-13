@@ -1,6 +1,7 @@
 import { Disposable, notebooks, window, workspace } from "vscode";
 import { logger } from "../logger/logger";
 import { resultTableToCsv, resultTableToJson, resultTableToExcel, resultTableToMarkdown } from "../shared/notebook-render";
+import { buildXlsxWorkbook } from "../shared/xlsx-writer";
 
 /**
  * SQL Notebook result export (docs/roadmap/sql-notebooks.md, phase 4).
@@ -53,6 +54,23 @@ export function serializeExport(message: ExportResultMessage, format: "csv" | "j
 }
 
 /**
+ * Turns a notebook export payload into raw bytes ready for `workspace.fs.writeFile`:
+ * - `"excel"` writes a real OpenXML `.xlsx` workbook (formatted headers, frozen header row,
+ *   AutoFilter, auto-sized columns) unless the chosen path ends in `.tsv`, in which case plain
+ *   UTF-8 TSV is written.
+ */
+export function serializeExportBytes(
+  message: ExportResultMessage,
+  format: "csv" | "json" | "excel" | "markdown",
+  targetPath?: string
+): Buffer {
+  if (format === "excel" && !targetPath?.toLowerCase().endsWith(".tsv")) {
+    return buildXlsxWorkbook(message.headers, message.rows, { sheetName: "Notebook Results" });
+  }
+  return Buffer.from(serializeExport(message, format), "utf8");
+}
+
+/**
  * Registers the renderer messaging channel that backs the Export button.
  *
  * Returns a disposable even when the API is unavailable, so callers don't have to special-case it —
@@ -97,7 +115,7 @@ async function exportResult(message: ExportResultMessage): Promise<void> {
 
   const filtersMap: Record<string, Record<string, string[]>> = {
     csv: { "CSV": ["csv"], "All files": ["*"] },
-    excel: { "Excel Spreadsheet": ["xlsx", "xls", "tsv"], "All files": ["*"] },
+    excel: { "Excel Workbook": ["xlsx"], "Tab-Separated Values": ["tsv"], "All files": ["*"] },
     json: { "JSON": ["json"], "All files": ["*"] },
     markdown: { "Markdown": ["md", "markdown"], "All files": ["*"] },
   };
@@ -108,7 +126,7 @@ async function exportResult(message: ExportResultMessage): Promise<void> {
   });
   if (!target) { return; }
 
-  await workspace.fs.writeFile(target, Buffer.from(serializeExport(message, format.format), "utf8"));
+  await workspace.fs.writeFile(target, serializeExportBytes(message, format.format, target.fsPath));
 
   // Said plainly rather than silently: the renderer is only ever handed the first
   // NOTEBOOK_RESULT_ROW_CAP rows of a larger result, so this export is of what was on screen. The

@@ -19,6 +19,12 @@
     actualLoading: document.getElementById("actual-loading"),
     actualErrorBanner: document.getElementById("actual-error-banner"),
     actualEmptyBanner: document.getElementById("actual-empty-banner"),
+    compareWrapper: document.getElementById("compare-wrapper"),
+    compareContent: document.getElementById("compare-content"),
+    btnPinBaseline: document.getElementById("btn-pin-baseline"),
+    btnComparePin: document.getElementById("btn-compare-pin"),
+    btnCompareFile: document.getElementById("btn-compare-file"),
+    btnCompareClear: document.getElementById("btn-compare-clear"),
     loading: document.getElementById("loading"),
     errorBanner: document.getElementById("error-banner"),
     emptyBanner: document.getElementById("empty-banner"),
@@ -53,9 +59,14 @@
    *  node, which is rebuilt fresh on every render() call), so it stays in sync between the
    *  diagram and table views and survives a re-render after selecting it. */
   let selectedNode = null;
-  let viewMode = "diagram"; // "diagram" | "table" | "icicle" | "actual"
+  let viewMode = "diagram"; // "diagram" | "table" | "icicle" | "actual" | "compare"
   let tableSort = { column: "order", dir: "asc" };
   const view = { x: 0, y: 0, scale: 1 };
+
+  /** Structural comparison state (pinned baseline + diff computed on the extension host). */
+  let baselineState = null; // { raw, label } | null
+  let comparisonState = null; // PlanComparison | null
+  let comparisonError = null;
 
   /** "Actual Plan" (phase 3) state -- fetched lazily on first switch to that view mode, since it
    *  re-executes the query for real rather than just re-rendering already-fetched data. */
@@ -70,6 +81,7 @@
     const msg = event.data;
     if (msg.command === "planData") { handlePlanData(msg.data); }
     if (msg.command === "actualPlanData") { handleActualPlanData(msg.data); }
+    if (msg.command === "comparisonData") { handleComparisonData(msg.data); }
   });
 
   vscode.postMessage({ command: "ready" });
@@ -85,6 +97,27 @@
   el.btnImport.addEventListener("click", () => {
     vscode.postMessage({ command: "importPlan" });
   });
+
+  if (el.btnPinBaseline) {
+    el.btnPinBaseline.addEventListener("click", () => {
+      vscode.postMessage({ command: "pinBaseline" });
+    });
+  }
+  if (el.btnComparePin) {
+    el.btnComparePin.addEventListener("click", () => {
+      vscode.postMessage({ command: "pinBaseline" });
+    });
+  }
+  if (el.btnCompareFile) {
+    el.btnCompareFile.addEventListener("click", () => {
+      vscode.postMessage({ command: "importBaseline" });
+    });
+  }
+  if (el.btnCompareClear) {
+    el.btnCompareClear.addEventListener("click", () => {
+      vscode.postMessage({ command: "clearBaseline" });
+    });
+  }
 
   el.btnAnalyze.addEventListener("click", () => {
     el.btnAnalyze.disabled = true;
@@ -124,6 +157,7 @@
       el.planTableBody.innerHTML = "";
       el.icicleChart.innerHTML = "";
       el.btnAnalyze.disabled = true;
+      if (el.btnPinBaseline) { el.btnPinBaseline.disabled = true; }
       hints = [];
       renderHintsBanner([]);
       setStatus("");
@@ -138,6 +172,7 @@
       el.planTableBody.innerHTML = "";
       el.icicleChart.innerHTML = "";
       el.btnAnalyze.disabled = true;
+      if (el.btnPinBaseline) { el.btnPinBaseline.disabled = true; }
       hints = [];
       renderHintsBanner([]);
       setStatus("");
@@ -149,6 +184,14 @@
     selectedNode = null;
     el.detailPanel.style.display = "none";
     el.btnAnalyze.disabled = false;
+    if (el.btnPinBaseline) { el.btnPinBaseline.disabled = false; }
+    baselineState = data.baseline || null;
+    comparisonState = data.comparison || null;
+    comparisonError = data.comparisonError || null;
+    updatePinButtonLabel();
+    if (data.startInCompare) {
+      viewMode = "compare";
+    }
     applyViewMode();
     setStatus(`${blocks.length} plan block${blocks.length === 1 ? '' : 's'}` +
       (importedFrom ? ` — imported from ${fileBaseName(importedFrom)}` : ''));
@@ -209,6 +252,9 @@
     el.tableWrapper.style.display = viewMode === "table" ? "block" : "none";
     el.icicleWrapper.style.display = viewMode === "icicle" ? "block" : "none";
     el.actualWrapper.style.display = viewMode === "actual" ? "block" : "none";
+    if (el.compareWrapper) {
+      el.compareWrapper.style.display = viewMode === "compare" ? "block" : "none";
+    }
     el.viewModeBtns.forEach(btn => btn.classList.toggle("active", btn.dataset.mode === viewMode));
 
     if (viewMode === "table") {
@@ -217,6 +263,8 @@
       renderIcicleView();
     } else if (viewMode === "actual") {
       applyActualViewState();
+    } else if (viewMode === "compare") {
+      renderCompareView();
     } else {
       render();
       fitToView();
@@ -813,6 +861,111 @@
 
   el.btnFit.addEventListener("click", fitToView);
 
+  // ── Structural Plan Comparison view ───────────────────────────────────────
+
+  function updatePinButtonLabel() {
+    if (!el.btnPinBaseline) { return; }
+    el.btnPinBaseline.textContent = baselineState ? "📌 Update Baseline" : "📌 Pin Baseline";
+  }
+
+  function handleComparisonData(data) {
+    baselineState = data.baseline || null;
+    comparisonState = data.comparison || null;
+    comparisonError = data.comparisonError || null;
+    updatePinButtonLabel();
+    if (data.switchToCompare) {
+      viewMode = "compare";
+    }
+    if (viewMode === "compare") {
+      applyViewMode();
+    }
+  }
+
+  const STATUS_LABELS = {
+    improved: "IMPROVED",
+    regressed: "REGRESSED",
+    "access-changed": "INDEX CHANGED",
+    reordered: "REORDERED",
+    added: "ADDED",
+    removed: "REMOVED",
+    unchanged: "UNCHANGED",
+  };
+
+  function renderComparisonHtml(state) {
+    const baseline = state.baseline;
+    const candidateRaw = state.candidateRaw || "";
+    const candidateLabel = state.candidateLabel || "Current Plan";
+    const comparison = state.comparison;
+    const err = state.error;
+
+    if (!baseline) {
+      return '<div class="compare-note">' +
+        'Pin the current plan with <strong>📌 Pin Current as Baseline</strong>, modify your SQL or indexes, and press <strong>Refresh</strong> — or run <strong>Firebird: Compare Execution Plans…</strong> from the Command Palette to compare two statements directly.' +
+        '</div>';
+    }
+    if (err) {
+      return '<div class="compare-note">' + escapeHtml(err) + '</div>';
+    }
+    if (!comparison) {
+      return '<div class="compare-note">Baseline pinned (' + escapeHtml(baseline.label) + '). Load or refresh a plan to compare against it.</div>';
+    }
+
+    let html = '<div class="compare-note">' + escapeHtml(comparison.note) + '</div>';
+    html += '<div class="compare-headline">' + escapeHtml(comparison.summary.headline) + '</div>';
+
+    html += '<div class="compare-raw-grid">' +
+      '<div class="compare-raw-pane"><div class="compare-raw-title">Baseline — ' + escapeHtml(baseline.label) + '</div>' +
+      '<pre class="compare-raw-pre">' + escapeHtml(baseline.raw) + '</pre></div>' +
+      '<div class="compare-raw-pane"><div class="compare-raw-title">Candidate — ' + escapeHtml(candidateLabel) + '</div>' +
+      '<pre class="compare-raw-pre">' + escapeHtml(candidateRaw) + '</pre></div>' +
+      '</div>';
+
+    if (comparison.operatorChanges && comparison.operatorChanges.length > 0) {
+      html += '<ul class="compare-ops-list">';
+      for (const op of comparison.operatorChanges) {
+        html += '<li>' + escapeHtml(op.detail) + '</li>';
+      }
+      html += '</ul>';
+    }
+
+    html += '<table class="compare-table"><thead><tr>' +
+      '<th>Table / Alias</th><th>Status</th><th>Baseline</th><th>Candidate</th><th>Structural Diff</th>' +
+      '</tr></thead><tbody>';
+
+    for (const row of comparison.scans) {
+      const badgeLabel = STATUS_LABELS[row.status] || row.status;
+      const baseCell = row.baseline
+        ? '#' + row.baseline.order + ' ' + row.baseline.accessLabel
+        : '—';
+      const candCell = row.candidate
+        ? '#' + row.candidate.order + ' ' + row.candidate.accessLabel
+        : '—';
+      html += '<tr>' +
+        '<td><strong>' + escapeHtml(row.table) + '</strong></td>' +
+        '<td><span class="compare-badge compare-badge-' + escapeHtml(row.status) + '">' + escapeHtml(badgeLabel) + '</span></td>' +
+        '<td>' + escapeHtml(baseCell) + '</td>' +
+        '<td>' + escapeHtml(candCell) + '</td>' +
+        '<td>' + escapeHtml(row.detail) + '</td>' +
+        '</tr>';
+    }
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function renderCompareView() {
+    if (!el.compareContent) { return; }
+    if (el.btnCompareClear) {
+      el.btnCompareClear.disabled = !baselineState;
+    }
+    el.compareContent.innerHTML = renderComparisonHtml({
+      baseline: baselineState,
+      candidateRaw: rawText,
+      candidateLabel: importedFrom ? fileBaseName(importedFrom) : "Current Plan",
+      comparison: comparisonState,
+      error: comparisonError,
+    });
+  }
+
   // Test-only hook: no-op in a real webview (there is no `module` global there).
   if (typeof module !== 'undefined' && module.exports) {
     module.exports.__test__ = {
@@ -820,6 +973,7 @@
       flattenBlocks, sortRows, icicleLayout,
       flattenActualPlan, sortActualRows,
       findScanNodeByTable,
+      renderComparisonHtml,
     };
   }
 })();

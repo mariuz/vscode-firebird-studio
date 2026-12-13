@@ -10,6 +10,7 @@
   <div id="toolbar">
     <button id="btn-refresh" title="Re-run EXPLAIN for the current query">Refresh</button>
     <button id="btn-import" class="secondary" title="Load a plan previously saved as text -- no connection needed">Import Plan</button>
+    <button id="btn-pin-baseline" class="secondary" title="Pin the current plan in session memory so subsequent plans can be structurally compared against it" disabled>📌 Pin Baseline</button>
     <button id="btn-fit" class="secondary" title="Zoom and center so the whole plan is visible">Fit to View</button>
     <span class="zoom-controls">
       <button id="btn-zoom-out" class="secondary" title="Zoom out">−</button>
@@ -20,6 +21,7 @@
       <button class="secondary view-mode-btn" data-mode="table" title="Sortable one-row-per-node table">Table</button>
       <button class="secondary view-mode-btn" data-mode="icicle" title="Icicle chart -- bar width shows each node's share of the plan's scans, nesting shows depth; Firebird's plan text has no cost/row estimates, so this highlights structure and natural (unindexed) scans, not literal cost">Icicle</button>
       <button class="secondary view-mode-btn" data-mode="actual" title="Actual Plan -- re-runs the query for real and shows Firebird 5.0+'s real per-node execution stats (RDB$PROFILER). Needs Firebird 5.0 or newer, and only works for a single read-only SELECT.">Actual</button>
+      <button class="secondary view-mode-btn" data-mode="compare" title="Compare Plans -- side-by-side structural diff against a pinned session baseline or two statements">Compare</button>
     </span>
     <button id="btn-toggle-raw" class="secondary" title="Show/hide the raw PLAN text">Raw Text</button>
     <button id="btn-analyze" class="secondary" title="Ask Copilot to explain this plan and suggest optimizations" disabled>🤖 Analyze</button>
@@ -82,6 +84,15 @@
       <div id="actual-loading" style="display:none;">Re-running the query to collect actual execution stats…</div>
       <div id="actual-error-banner" style="display:none;"></div>
       <div id="actual-empty-banner" style="display:none;">No actual plan to show.</div>
+    </div>
+
+    <div id="compare-wrapper" style="display:none;">
+      <div id="compare-toolbar">
+        <button id="btn-compare-pin" class="secondary" title="Pin the currently loaded plan as the comparison baseline">📌 Pin Current as Baseline</button>
+        <button id="btn-compare-file" class="secondary" title="Load a saved .plan / .txt file as the comparison baseline">📂 Load Baseline from File…</button>
+        <button id="btn-compare-clear" class="secondary" title="Clear the pinned baseline">✕ Clear Baseline</button>
+      </div>
+      <div id="compare-content"></div>
     </div>
 
     <div id="loading">Loading plan…</div>

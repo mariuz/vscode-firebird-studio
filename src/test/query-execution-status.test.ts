@@ -4,8 +4,16 @@ import {
   formatExecutionTime,
   truncateSql,
   QueryExecutionManager,
-  ActiveQueryExecution
+  ActiveQueryExecution,
+  parseLiveStatementRow,
+  formatCompactCount,
+  formatLiveRecordProgress,
+  formatLiveRecordTooltip,
+  LIVE_PROGRESS_MIN_ELAPSED_MS,
 } from '../shared/query-execution-status';
+import { PooledClient } from '../shared/connection-pool';
+import { Driver } from '../shared/driver';
+import { currentAttachmentIdQuery, liveStatementProgressQuery } from '../shared/queries';
 
 suite('Query Execution Status – formatExecutionTime', () => {
   test('formats seconds under a minute', () => {
@@ -160,5 +168,141 @@ suite('Query Execution Status – QueryExecutionManager', () => {
     assert.strictEqual(manager.getActiveCount(), 1);
     reg.dispose();
     assert.strictEqual(manager.getActiveCount(), 0);
+  });
+
+  test('live statement progress: skips sub-2s queries, polls after threshold, updates status bar, and swallows poll errors', async () => {
+    let pollCalls = 0;
+    const start = Date.now() - (LIVE_PROGRESS_MIN_ELAPSED_MS + 500);
+    const reg = manager.registerExecution({
+      id: 'exec-live',
+      sql: 'SELECT * FROM BIG_LEDGER',
+      startedAt: Date.now(), // < 2s initially
+      cancel: async () => {},
+    });
+
+    manager.updateExecution('exec-live', {
+      attachmentId: 42,
+      pollProgress: async () => {
+        pollCalls++;
+        if (pollCalls === 2) { throw new Error('transient monitor error'); }
+        return { seqReads: 2_100_000, idxReads: 450, inserts: 0, updates: 0, deletes: 0 };
+      },
+    });
+
+    // Under 2s threshold: zero monitor round trips
+    await manager.pollLatestProgress(Date.now());
+    assert.strictEqual(pollCalls, 0);
+
+    // Move startedAt past threshold and poll
+    manager.getActiveExecutions()[0].startedAt = start;
+    await manager.pollLatestProgress(Date.now());
+    assert.strictEqual(pollCalls, 1);
+
+    const sb: any = (manager as any).statusBarItem;
+    assert.ok(sb.text.includes('2.1M records read'), `unexpected status bar text: ${sb.text}`);
+    assert.ok(sb.tooltip.includes('Attachment ID: #42'), `unexpected tooltip: ${sb.tooltip}`);
+    assert.ok(sb.tooltip.includes('2,100,000 sequential'), `unexpected tooltip: ${sb.tooltip}`);
+
+    // Second poll throws — non-fatal, preserves previous live stats
+    await manager.pollLatestProgress(Date.now());
+    assert.strictEqual(pollCalls, 2);
+    assert.ok(sb.text.includes('2.1M records read'));
+
+    reg.dispose();
+  });
+});
+
+suite('Live Statement Progress – formatters, PooledClient attachment IDs, and Driver polling', () => {
+  test('formatCompactCount, parseLiveStatementRow, formatLiveRecordProgress, and formatLiveRecordTooltip', () => {
+    assert.strictEqual(formatCompactCount(0), '0');
+    assert.strictEqual(formatCompactCount(-5), '0');
+    assert.strictEqual(formatCompactCount(950), '950');
+    assert.strictEqual(formatCompactCount(14_200), '14.2K');
+    assert.strictEqual(formatCompactCount(250_000), '250K');
+    assert.strictEqual(formatCompactCount(2_140_000), '2.1M');
+    assert.strictEqual(formatCompactCount(125_000_000), '125M');
+
+    assert.strictEqual(parseLiveStatementRow(undefined), undefined);
+    const parsed = parseLiveStatementRow({
+      SEQ_READS: '1200',
+      IDX_READS: 300,
+      RECORD_INSERTS: 10,
+      RECORD_UPDATES: 5,
+      RECORD_DELETES: null,
+    });
+    assert.deepStrictEqual(parsed, { seqReads: 1200, idxReads: 300, inserts: 10, updates: 5, deletes: 0 });
+    assert.strictEqual(formatLiveRecordProgress(undefined), '');
+    assert.strictEqual(formatLiveRecordProgress({ seqReads: 0, idxReads: 0, inserts: 0, updates: 0, deletes: 0 }), '');
+    assert.strictEqual(formatLiveRecordProgress(parsed), '1.5K records read · 15 modified');
+    assert.strictEqual(
+      formatLiveRecordProgress({ seqReads: 0, idxReads: 0, inserts: 2500, updates: 0, deletes: 0 }),
+      '2.5K records modified'
+    );
+    const tip = formatLiveRecordTooltip(parsed, 77);
+    assert.ok(tip.includes('#77'));
+    assert.ok(tip.includes('1,500'));
+    assert.ok(tip.includes('10 inserted'));
+  });
+
+  test('PooledClient caches CURRENT_CONNECTION from checkout liveness probe and inner getAttachmentId()', async () => {
+    let attachmentQueries = 0;
+    const inner: any = {
+      async createConnection() { return { handle: 1 }; },
+      async queryPromise(_c: any, sql: string) {
+        if (sql === currentAttachmentIdQuery()) {
+          attachmentQueries++;
+          return [{ ATTACHMENT_ID: 88 }];
+        }
+        return [];
+      },
+      async getAttachmentId(c: any) {
+        const rows = await this.queryPromise(c, currentAttachmentIdQuery());
+        return rows[0].ATTACHMENT_ID;
+      },
+      async detach() {},
+    };
+    const pool = new PooledClient<any>(inner, { maxSize: 4, idleTimeoutMs: 60000 });
+    const opts: any = { id: 'p1', host: 'localhost', port: 3050, database: '/db/t.fdb', user: 'SYSDBA', role: null };
+
+    const conn1 = await pool.createConnection(opts);
+    await pool.detach(conn1);
+    // Second checkout runs isAlive() using currentAttachmentIdQuery() and caches 88 on conn1
+    const conn2 = await pool.createConnection(opts);
+    assert.strictEqual(attachmentQueries, 1);
+    assert.strictEqual(await pool.getAttachmentId(conn2), 88);
+    // Cached — zero additional round trips!
+    assert.strictEqual(await pool.getAttachmentId(conn2), 88);
+    assert.strictEqual(attachmentQueries, 1);
+
+    await pool.shutdown();
+  });
+
+  test('Driver.pollStatementProgress() queries MON$STATEMENTS (MON$STAT_GROUP = 3), skips embedded, and detaches monitor', async () => {
+    const origClient = Driver.client;
+    let detached = 0;
+    let capturedArgs: any[] = [];
+    try {
+      Driver.client = {
+        async createConnection() { return { mon: true }; },
+        async queryPromise(_c: any, sql: string, args?: any[]) {
+          assert.strictEqual(sql, liveStatementProgressQuery());
+          capturedArgs = args ?? [];
+          return [{ SEQ_READS: 5000, IDX_READS: 25, RECORD_INSERTS: 0, RECORD_UPDATES: 2, RECORD_DELETES: 0 }] as any;
+        },
+        async detach() { detached++; },
+      } as any;
+
+      const embeddedOpts: any = { id: 'e', host: '', port: 3050, database: '/db/e.fdb', user: 'SYSDBA', role: null, embedded: true };
+      assert.strictEqual(await Driver.pollStatementProgress(embeddedOpts, 55), undefined);
+      assert.strictEqual(detached, 0);
+
+      const remoteOpts: any = { id: 'r', host: 'localhost', port: 3050, database: '/db/r.fdb', user: 'SYSDBA', role: null };
+      const stats = await Driver.pollStatementProgress(remoteOpts, 55);
+      assert.deepStrictEqual(capturedArgs, [55]);
+      assert.deepStrictEqual(stats, { seqReads: 5000, idxReads: 25, inserts: 0, updates: 2, deletes: 0 });
+      assert.strictEqual(detached, 1);
+    } finally {
+      Driver.client = origClient;
+    }
   });
 });

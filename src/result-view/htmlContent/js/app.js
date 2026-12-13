@@ -200,6 +200,7 @@ $(() => {
       index: i,
       time: formatMessageTime(r.startedAt),
       statement: i + 1,
+      attachmentId: typeof r.attachmentId === "number" ? r.attachmentId : null,
       line: (r.errorPosition && r.errorPosition.line) || (r.position && r.position.line) || null,
       outcome: messageOutcome(r),
       durationMs: r.durationMs,
@@ -235,9 +236,10 @@ $(() => {
   function buildMessagesText(rows, includeTimestamps) {
     return rows.map(row => {
       const time = includeTimestamps && row.time ? `[${row.time}] ` : "";
+      const att = row.attachmentId != null ? ` [att #${row.attachmentId}]` : "";
       const where = row.line ? ` (line ${row.line})` : "";
       const failed = row.failed ? "ERROR: " : "";
-      return `${time}#${row.statement}${where} ${failed}${row.outcome} — ${row.durationMs} ms`;
+      return `${time}#${row.statement}${att}${where} ${failed}${row.outcome} — ${row.durationMs} ms`;
     }).join("\n");
   }
 
@@ -309,7 +311,11 @@ $(() => {
     rows.forEach(row => {
       const $tr = $("<tr>").addClass(row.failed ? "messages-row messages-row-failed" : "messages-row");
       $tr.append($("<td>").addClass("messages-time").text(row.time));
-      $tr.append($("<td>").addClass("messages-statement").text(`#${row.statement}`));
+      $tr.append(
+        $("<td>")
+          .addClass("messages-statement")
+          .text(row.attachmentId != null ? `#${row.statement} (att #${row.attachmentId})` : `#${row.statement}`)
+      );
 
       const $where = $("<td>").addClass("messages-where");
       if (row.line) {
@@ -454,6 +460,7 @@ $(() => {
 
   function buildEditableTable($container, tableId, headers, tableBody, recordsPerPage, editableTable, sql, paging, autoEdit) {
     const $wrapper = $("<div>").addClass("container batch-table-wrapper");
+    const rawHeaderTitles = headers.map(h => String(h.title ?? ""));
 
     const $editToolbar = $("<div>").addClass("edit-toolbar");
     const $tableNameInput = $("<input>")
@@ -591,7 +598,7 @@ $(() => {
       data,
       order: [],
       dom: "Bfrtip",
-      buttons: buildExportButtons(),
+      buttons: buildExportButtons(rawHeaderTitles),
       lengthMenu: [[10, 25, 50, 100, -1], ["10 rows", "25 rows", "50 rows", "100 rows", "Show all"]],
     });
 
@@ -1221,7 +1228,29 @@ $(() => {
   // affordance and must never appear in exported data.
   const EXPORT_OPTIONS = { columns: ":not(.fb-row-actions)" };
 
-  function buildExportButtons() {
+  /**
+   * Normalizes raw DataTables row arrays for `.xlsx` export, converting `NULL_SENTINEL`
+   * (`"&lt;null&gt;"`) back to `null` so SQL NULLs become true blank Excel cells while literal
+   * `"<null>"` strings and all other values stay untouched.
+   */
+  function prepareGridXlsxRows(rawHeaders, rawRows, colIndexes) {
+    const idxs = Array.isArray(colIndexes) && colIndexes.length > 0
+      ? colIndexes
+      : rawHeaders.map((_, i) => i + 1);
+    const outHeaders = idxs.map(colIdx => String(rawHeaders[colIdx - 1] ?? ""));
+    const outRows = (rawRows || []).map(row =>
+      idxs.map(colIdx => {
+        const val = row[colIdx];
+        if (val === NULL_SENTINEL || val === null || val === undefined) {
+          return null;
+        }
+        return String(val);
+      })
+    );
+    return { headers: outHeaders, rows: outRows };
+  }
+
+  function buildExportButtons(rawHeaderTitles) {
     return [
       "pageLength",
       {
@@ -1244,7 +1273,16 @@ $(() => {
             titleAttr: "Export data to .json file.",
           },
           { extend: "csv",   text: "as CSV",  title: "Data export", exportOptions: EXPORT_OPTIONS },
-          { extend: "excel", text: "as XLSX", title: "Data export", exportOptions: EXPORT_OPTIONS },
+          {
+            text: "as XLSX",
+            titleAttr: "Export formatted Excel workbook (.xlsx) with frozen header, AutoFilter, and auto-sized columns.",
+            action: function (_e, dt) {
+              const visibleColIndexes = dt.columns(":gt(0):visible").indexes().toArray();
+              const appliedRows = dt.rows({ search: "applied" }).data().toArray();
+              const payload = prepareGridXlsxRows(rawHeaderTitles || [], appliedRows, visibleColIndexes);
+              vscode.postMessage({ command: "exportXlsx", data: payload });
+            },
+          },
           { extend: "pdf",   text: "as PDF",  title: "Data export", exportOptions: EXPORT_OPTIONS },
         ],
       },
@@ -1757,7 +1795,7 @@ $(() => {
       formatMessageTime, messageOutcome, buildMessageRows, summarizeMessages, buildMessagesText,
       computeSelectionStats, formatSelectionStats,
       resultsFontProperties,
-      renderCell, gridColumns, NULL_SENTINEL,
+      renderCell, gridColumns, NULL_SENTINEL, prepareGridXlsxRows,
       describeResultsAnnouncement, describeBatchAnnouncement, describeChartAnnouncement,
       playSyntheticChime, playCompletionChime,
     };

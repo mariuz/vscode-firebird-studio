@@ -1,4 +1,4 @@
-import { Disposable, window } from "vscode";
+import { Disposable, window, workspace } from "vscode";
 import { TextDecoder } from "util";
 import { join } from "path";
 import * as fs from "fs";
@@ -18,6 +18,7 @@ import { getOptions } from "../config";
 import { ConnectionOptions } from "../interfaces";
 import { getConnectionLabel } from "../shared/utils";
 import { resultsPanelTitle } from "./results-title";
+import { buildXlsxWorkbook } from "../shared/xlsx-writer";
 
 type ActualPlanResult = { nodes: ActualPlanNode[] } | { error: string };
 
@@ -35,6 +36,8 @@ export interface PreparedResultSet {
   durationMs: number;
   /** Epoch milliseconds the statement was sent — the Messages pane's clock column. */
   startedAt?: number;
+  /** Firebird `MON$ATTACHMENT_ID` (`CURRENT_CONNECTION`) of the session that ran this statement, when known. */
+  attachmentId?: number;
   message?: string;
   error?: string;
   /**
@@ -368,6 +371,42 @@ export default class ResultView extends QueryResultsView implements Disposable {
       this.emit("viewTableDiagram", { ...(message.data as ViewTableDiagramRequest), connection: this.resultConnection });
       return;
     }
+
+    if (message.command === "exportXlsx") {
+      void this.handleExportXlsx(
+        message.data as { headers?: string[]; rows?: Array<Array<string | null>> }
+      );
+      return;
+    }
+  }
+
+  private async handleExportXlsx(data: {
+    headers?: string[];
+    rows?: Array<Array<string | null>>;
+  }): Promise<void> {
+    const headers = Array.isArray(data?.headers) ? data.headers : [];
+    const rows = Array.isArray(data?.rows) ? data.rows : [];
+    if (headers.length === 0) {
+      logger.showError("There are no columns to export.");
+      return;
+    }
+    const target = await window.showSaveDialog({
+      title: "Export Query Results to Excel (.xlsx)",
+      filters: { "Excel Workbook": ["xlsx"], "All files": ["*"] },
+    });
+    if (!target) {
+      return;
+    }
+    try {
+      const xlsx = buildXlsxWorkbook(headers, rows, {
+        sheetName: this.resultTableName || "Query Results",
+      });
+      await workspace.fs.writeFile(target, xlsx);
+      logger.showInfo(`Exported ${rows.length} row(s) to ${target.fsPath}`);
+    } catch (err: any) {
+      logger.error(`Excel export failed: ${err?.message ?? err}`);
+      logger.showError(`Could not export Excel workbook: ${err?.message ?? err}`);
+    }
   }
 
   /**
@@ -683,13 +722,13 @@ export default class ResultView extends QueryResultsView implements Disposable {
     if (r.error) {
       return {
         sql, fullSql, tableHeader: [], tableBody: [], rowCount: 0, durationMs: r.durationMs,
-        startedAt: r.startedAt, error: r.error, errorPosition: r.errorPosition,
+        startedAt: r.startedAt, attachmentId: r.attachmentId, error: r.error, errorPosition: r.errorPosition,
       };
     }
     if (r.message || !r.rows || r.rows.length === 0) {
       return {
         sql, fullSql, tableHeader: [], tableBody: [], rowCount: 0, durationMs: r.durationMs,
-        startedAt: r.startedAt, message: r.message,
+        startedAt: r.startedAt, attachmentId: r.attachmentId, message: r.message,
       };
     }
 
@@ -700,7 +739,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
     // with what is in it; `truncatedFrom` is what tells the user rows were dropped.
     return {
       sql, fullSql, tableHeader, tableBody, rowCount: capped.rows.length, durationMs: r.durationMs,
-      startedAt: r.startedAt, editableTable, truncatedFrom: capped.truncatedFrom,
+      startedAt: r.startedAt, attachmentId: r.attachmentId, editableTable, truncatedFrom: capped.truncatedFrom,
     };
   }
 }

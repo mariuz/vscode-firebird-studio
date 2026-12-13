@@ -1190,3 +1190,33 @@ export function buildFilteredTableQuery(
   }
   return { sql, params };
 }
+
+/**
+ * Returns the physical `MON$ATTACHMENT_ID` (`CURRENT_CONNECTION`) of an open database attachment.
+ * Immutable for the lifetime of a socket/handle, so callers cache it per physical connection object.
+ */
+export function currentAttachmentIdQuery(): string {
+  return `SELECT CURRENT_CONNECTION AS ATTACHMENT_ID FROM RDB$DATABASE`;
+}
+
+/**
+ * Live per-statement record statistics (`MON$STATEMENTS` joined to statement-level
+ * `MON$RECORD_STATS` with `MON$STAT_GROUP = 3`) for a running statement on `MON$ATTACHMENT_ID = ?`,
+ * read from a separate short-lived read-only transaction so each poll captures a fresh `MON$`
+ * snapshot while the primary attachment is blocked executing the statement.
+ */
+export function liveStatementProgressQuery(): string {
+  return `SELECT FIRST 1
+                 COALESCE(rs.MON$RECORD_SEQ_READS, 0) AS SEQ_READS,
+                 COALESCE(rs.MON$RECORD_IDX_READS, 0) AS IDX_READS,
+                 COALESCE(rs.MON$RECORD_INSERTS, 0) AS RECORD_INSERTS,
+                 COALESCE(rs.MON$RECORD_UPDATES, 0) AS RECORD_UPDATES,
+                 COALESCE(rs.MON$RECORD_DELETES, 0) AS RECORD_DELETES
+            FROM MON$STATEMENTS stmt
+       LEFT JOIN MON$RECORD_STATS rs
+              ON rs.MON$STAT_ID = stmt.MON$STAT_ID
+             AND rs.MON$STAT_GROUP = 3
+           WHERE stmt.MON$ATTACHMENT_ID = ?
+             AND stmt.MON$STATE = 1
+        ORDER BY stmt.MON$STATEMENT_ID DESC`;
+}

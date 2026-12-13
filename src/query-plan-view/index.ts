@@ -5,6 +5,7 @@ import { QueryResultsView, Message } from "../result-view/queryResultsView";
 import { ConnectionOptions } from "../interfaces";
 import { Driver } from "../shared/driver";
 import { interpretPlanText, extractNaturalScanTables, IndexMetadataRow } from "../shared/plan-parser";
+import { comparePlanTexts, PlanComparison } from "../shared/plan-compare";
 import { logger } from "../logger/logger";
 
 /**
@@ -24,9 +25,18 @@ export class QueryPlanView extends QueryResultsView implements vscode.Disposable
    *  actually showing (the webview mirrors this by only enabling the button on a successful
    *  planData message). */
   private lastRawPlan?: string;
+  /** Session-pinned baseline plan for structural comparison against subsequent plans. */
+  private pinnedBaseline?: { raw: string; label: string };
+  /** Pre-fetched candidate plan when opened directly via `openComparison()`. */
+  private pendingPreloadedPlan?: { raw: string; label?: string; startInCompare?: boolean };
 
   constructor(private readonly extensionPath: string) {
     super("queryplanview", "Firebird Query Plan", "graph");
+  }
+
+  /** Returns the currently pinned session baseline plan, if any. */
+  public getPinnedBaseline(): { raw: string; label: string } | undefined {
+    return this.pinnedBaseline ? { ...this.pinnedBaseline } : undefined;
   }
 
   /** Both args are optional — Driver.getQueryPlan() resolves from the active editor/active connection itself, same as firebird.explainPlan. */
@@ -34,15 +44,58 @@ export class QueryPlanView extends QueryResultsView implements vscode.Disposable
     this.sql = sql;
     this.dbDetails = dbDetails;
     this.lastRawPlan = undefined;
+    this.pendingPreloadedPlan = undefined;
+    super.show(join(this.extensionPath, "src", "query-plan-view", "htmlContent", "index.html"));
+  }
+
+  /**
+   * Opens the Query Plan Visualizer directly in side-by-side structural Compare mode for two
+   * already-fetched plan texts (e.g. from `firebird.compareQueryPlans` comparing two statements).
+   */
+  public openComparison(
+    baselineRaw: string,
+    candidateRaw: string,
+    labels?: { baseline?: string; candidate?: string },
+    dbDetails?: ConnectionOptions
+  ): void {
+    this.sql = undefined;
+    this.dbDetails = dbDetails;
+    this.pinnedBaseline = {
+      raw: baselineRaw,
+      label: labels?.baseline ?? "Statement 1 (Baseline)",
+    };
+    this.pendingPreloadedPlan = {
+      raw: candidateRaw,
+      label: labels?.candidate ?? "Statement 2 (Candidate)",
+      startInCompare: true,
+    };
     super.show(join(this.extensionPath, "src", "query-plan-view", "htmlContent", "index.html"));
   }
 
   handleMessage(message: Message): void {
-    if (message.command === "ready" || message.command === "refresh") {
+    if (message.command === "ready") {
+      if (this.pendingPreloadedPlan) {
+        const preloaded = this.pendingPreloadedPlan;
+        this.pendingPreloadedPlan = undefined;
+        this.parseAndSend(preloaded.raw, preloaded.label, undefined, preloaded.startInCompare);
+        return;
+      }
+      this.fetchAndSend().catch(err => logger.error(err));
+    }
+    if (message.command === "refresh") {
       this.fetchAndSend().catch(err => logger.error(err));
     }
     if (message.command === "importPlan") {
       this.importFromFile().catch(err => logger.error(err));
+    }
+    if (message.command === "pinBaseline") {
+      this.pinCurrentAsBaseline((message.data as { label?: string } | undefined)?.label);
+    }
+    if (message.command === "clearBaseline") {
+      this.clearBaseline();
+    }
+    if (message.command === "importBaseline") {
+      this.importBaselineFromFile().catch(err => logger.error(err));
     }
     if (message.command === "analyzePlan") {
       this.emitAnalyzePlan();
@@ -50,6 +103,75 @@ export class QueryPlanView extends QueryResultsView implements vscode.Disposable
     if (message.command === "getActualPlan") {
       this.fetchActualPlan().catch(err => logger.error(err));
     }
+  }
+
+  public pinCurrentAsBaseline(label?: string): void {
+    if (!this.lastRawPlan) {
+      logger.showError("No query plan available to pin as baseline.");
+      return;
+    }
+    this.pinnedBaseline = {
+      raw: this.lastRawPlan,
+      label: label || `Pinned at ${new Date().toLocaleTimeString()}`,
+    };
+    this.sendComparisonState();
+  }
+
+  public clearBaseline(): void {
+    this.pinnedBaseline = undefined;
+    this.sendComparisonState();
+  }
+
+  private async importBaselineFromFile(): Promise<void> {
+    const uris = await vscode.window.showOpenDialog({
+      title: "Load Baseline Query Plan for Comparison",
+      canSelectMany: false,
+      filters: { "Plan / Text": ["txt", "plan", "sql"], "All files": ["*"] },
+    });
+    if (!uris || uris.length === 0) {
+      return;
+    }
+    const filePath = uris[0].fsPath;
+    try {
+      const planText = await readFile(filePath, "utf8");
+      const parsed = interpretPlanText(planText);
+      if ("error" in parsed) {
+        logger.showError(`Invalid baseline plan: ${parsed.error}`);
+        return;
+      }
+      this.pinnedBaseline = { raw: parsed.raw, label: filePath.split(/[\\/]/).pop() ?? filePath };
+      this.sendComparisonState(true);
+    } catch (err: any) {
+      logger.showError(`Couldn't read baseline file: ${err?.message ?? err}`);
+    }
+  }
+
+  private buildComparisonPayload(candidateRaw: string | undefined): {
+    baseline?: { raw: string; label: string };
+    comparison?: PlanComparison;
+    comparisonError?: string;
+  } {
+    if (!this.pinnedBaseline) {
+      return {};
+    }
+    if (!candidateRaw) {
+      return { baseline: this.pinnedBaseline };
+    }
+    const compared = comparePlanTexts(this.pinnedBaseline.raw, candidateRaw);
+    if ("error" in compared) {
+      return { baseline: this.pinnedBaseline, comparisonError: compared.error };
+    }
+    return { baseline: this.pinnedBaseline, comparison: compared.comparison };
+  }
+
+  private sendComparisonState(switchToCompare = false): void {
+    this.send({
+      command: "comparisonData",
+      data: {
+        ...this.buildComparisonPayload(this.lastRawPlan),
+        switchToCompare,
+      },
+    });
   }
 
   /**
@@ -154,7 +276,12 @@ export class QueryPlanView extends QueryResultsView implements vscode.Disposable
   }
 
   /** Shared by both a live fetch and a file import: fallback-text detection, parsing, and error reporting. */
-  private parseAndSend(planText: string, importedFrom?: string, indexMetadata?: IndexMetadataRow[]): void {
+  private parseAndSend(
+    planText: string,
+    importedFrom?: string,
+    indexMetadata?: IndexMetadataRow[],
+    startInCompare = false
+  ): void {
     const result = interpretPlanText(planText, indexMetadata);
     if ("error" in result) {
       this.lastRawPlan = undefined;
@@ -162,6 +289,16 @@ export class QueryPlanView extends QueryResultsView implements vscode.Disposable
       return;
     }
     this.lastRawPlan = result.raw;
-    this.send({ command: "planData", data: { blocks: result.blocks, raw: result.raw, hints: result.hints, importedFrom } });
+    this.send({
+      command: "planData",
+      data: {
+        blocks: result.blocks,
+        raw: result.raw,
+        hints: result.hints,
+        importedFrom,
+        startInCompare,
+        ...this.buildComparisonPayload(result.raw),
+      },
+    });
   }
 }

@@ -2,6 +2,7 @@ import type * as Firebird from 'node-firebird';
 import type { Attachment } from 'node-firebird-driver-native';
 import type { ClientI } from './driver';
 import { ConnectionOptions } from '../interfaces';
+import { currentAttachmentIdQuery } from './queries';
 
 export interface ConnectionPoolOptions {
   /** Max idle connections retained per connection id. */
@@ -41,6 +42,7 @@ export function poolKey(connectionOptions: ConnectionOptions): string {
 export class PooledClient<K extends Firebird.Database | Attachment> implements ClientI<K> {
   private readonly idle = new Map<string, PoolEntry<K>[]>();
   private readonly keyOf = new Map<K, string>();
+  private readonly attachmentIds = new WeakMap<object, number>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -58,6 +60,23 @@ export class PooledClient<K extends Firebird.Database | Attachment> implements C
 
   public queryPromise<T extends object>(connection: K, sql: string, args?: any[], txOptions?: any): Promise<T[]> {
     return this.inner.queryPromise(connection, sql, args, txOptions);
+  }
+
+  public async getAttachmentId(connection: K): Promise<number | undefined> {
+    if (connection && typeof connection === 'object') {
+      const cached = this.attachmentIds.get(connection);
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
+    if (typeof this.inner.getAttachmentId === 'function') {
+      const resolved = await this.inner.getAttachmentId(connection);
+      if (resolved !== undefined && connection && typeof connection === 'object') {
+        this.attachmentIds.set(connection, resolved);
+      }
+      return resolved;
+    }
+    return undefined;
   }
 
   public async createConnection(connectionOptions: ConnectionOptions): Promise<K> {
@@ -149,7 +168,14 @@ export class PooledClient<K extends Firebird.Database | Attachment> implements C
       return isValidFlag;
     }
     try {
-      await this.inner.queryPromise(connection, 'SELECT 1 FROM RDB$DATABASE');
+      const rows = await this.inner.queryPromise<{ ATTACHMENT_ID?: unknown }>(
+        connection,
+        currentAttachmentIdQuery()
+      );
+      const id = Number(rows?.[0]?.ATTACHMENT_ID);
+      if (Number.isInteger(id) && id > 0 && connection && typeof connection === 'object') {
+        this.attachmentIds.set(connection, id);
+      }
       return true;
     } catch {
       return false;

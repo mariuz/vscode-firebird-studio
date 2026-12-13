@@ -205,6 +205,9 @@ export const workspace = {
     update: (_key: string, _value: any) => Promise.resolve(),
   }),
   registerTextDocumentContentProvider: (_scheme: string, _provider: any) => ({ dispose: () => { /* no-op */ } }),
+  fs: {
+    writeFile: (_uri: any, _content: Uint8Array) => Promise.resolve(),
+  },
 };
 
 // ── window ────────────────────────────────────────────────────────────────────
@@ -239,6 +242,7 @@ export const window = {
   }),
   showInputBox: (_options?: any) => Promise.resolve(undefined as string | undefined),
   showQuickPick: (_items: any, _options?: any) => Promise.resolve(undefined),
+  showSaveDialog: (_options?: any) => Promise.resolve(undefined as any),
   createWebviewPanel: (_viewType?: string, _title?: string, _showOptions?: any, options?: any) => ({
     viewType: _viewType,
     title: _title,

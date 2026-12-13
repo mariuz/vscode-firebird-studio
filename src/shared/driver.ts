@@ -14,7 +14,8 @@ import {PooledClient, ConnectionPoolOptions} from './connection-pool';
 import {connectionSearchPath} from './schema-support';
 import {SshTunnelClient} from './ssh-tunnel';
 import {getOptions} from '../config';
-import {QueryExecutionManager} from './query-execution-status';
+import {QueryExecutionManager, parseLiveStatementRow, LiveStatementStats} from './query-execution-status';
+import {currentAttachmentIdQuery, liveStatementProgressQuery} from './queries';
 import {
   ActualPlanNode, buildActualPlanTree, parseEngineMajorVersion, isProfilerSupported, profilerSchemaPrefix,
   startProfilerSessionQuery, flushProfilerQuery, finishProfilerSessionQuery, profiledStatementIdQuery,
@@ -169,6 +170,8 @@ export interface BatchResult {
    * started at.
    */
   errorOffset?: number;
+  /** Firebird `MON$ATTACHMENT_ID` (`CURRENT_CONNECTION`) of the session that executed this statement, when known. */
+  attachmentId?: number;
 }
 
 /** A single query execution recorded for the session query history. */
@@ -289,6 +292,41 @@ export class Driver {
       error,
       ...(documentUri ? { documentUri } : {}),
     });
+  }
+
+  /**
+   * Polls `MON$STATEMENTS` + `MON$RECORD_STATS` (`MON$STAT_GROUP = 3`) from a separate short-lived
+   * read-only attachment while `attachmentId` is busy executing a query. Skipped on embedded
+   * databases (which may hold an exclusive single-process file lock) and strictly non-throwing.
+   */
+  public static async pollStatementProgress(
+    connectionOptions: ConnectionOptions,
+    attachmentId: number | undefined
+  ): Promise<LiveStatementStats | undefined> {
+    if (!attachmentId || connectionOptions.embedded) {
+      return undefined;
+    }
+    let monitorConn: any;
+    try {
+      monitorConn = await this.client.createConnection(connectionOptions);
+      const rows = await this.client.queryPromise<Record<string, unknown>>(
+        monitorConn,
+        liveStatementProgressQuery(),
+        [attachmentId],
+        { readOnly: true }
+      );
+      return parseLiveStatementRow(rows?.[0]);
+    } catch {
+      return undefined;
+    } finally {
+      if (monitorConn) {
+        try {
+          await this.client.detach(monitorConn);
+        } catch {
+          // ignore monitor detach failure
+        }
+      }
+    }
   }
 
   public static async createSQLTextDocument(sql?: string): Promise<TextEditor> {
@@ -439,6 +477,14 @@ export class Driver {
       }
       if (cancelled || cancellationToken?.isCancellationRequested) {
         throw { notify: false, cancelled: true, message: "Query was cancelled by user." };
+      }
+      const attachmentId = await this.client.getAttachmentId?.(connection);
+      if (attachmentId !== undefined) {
+        const resolvedConnOpts = connectionOptions;
+        QueryExecutionManager.getInstance().updateExecution(executionId, {
+          attachmentId,
+          pollProgress: () => this.pollStatementProgress(resolvedConnOpts, attachmentId),
+        });
       }
       const txOptions = buildTransactionOptions(getOptions());
       try {
@@ -614,6 +660,13 @@ export class Driver {
       if (cancelled || cancellationToken?.isCancellationRequested) {
         throw { notify: false, cancelled: true, message: "Query was cancelled by user." };
       }
+      const attachmentId = await this.client.getAttachmentId?.(connection);
+      if (attachmentId !== undefined) {
+        QueryExecutionManager.getInstance().updateExecution(executionId, {
+          attachmentId,
+          pollProgress: () => this.pollStatementProgress(resolved.connectionOptions, attachmentId),
+        });
+      }
       const txOptions = buildTransactionOptions(getOptions());
       const results: BatchResult[] = [];
 
@@ -622,6 +675,7 @@ export class Driver {
           throw { notify: false, cancelled: true, message: "Query was cancelled by user." };
         }
         const stmt = statement.text;
+        QueryExecutionManager.getInstance().updateExecution(executionId, { sql: stmt, liveStats: undefined });
         const range = { start: statement.start, end: statement.end };
         const position = positionAt(resolved.sql, statement.start);
         const start = Date.now();
@@ -642,7 +696,7 @@ export class Driver {
                 }
               });
             });
-            results.push({ sql: stmt, rows, durationMs, startedAt: start, range, position });
+            results.push({ sql: stmt, rows, durationMs, startedAt: start, range, position, ...(attachmentId !== undefined ? { attachmentId } : {}) });
             this.logHistory(stmt, resolved.connectionOptions, durationMs, rows.length, undefined, resolved.documentUri);
           } else {
             const ddl = this.constructResponse(stmt);
@@ -653,6 +707,7 @@ export class Driver {
               startedAt: start,
               range,
               position,
+              ...(attachmentId !== undefined ? { attachmentId } : {}),
             });
             this.logHistory(stmt, resolved.connectionOptions, durationMs, undefined, undefined, resolved.documentUri);
           }
@@ -669,7 +724,7 @@ export class Driver {
           const within = parseServerPosition(message);
           const errorPosition = within ? shiftPosition(position, within) : position;
           const errorOffset = within ? statement.start + offsetAt(stmt, within) : statement.start;
-          results.push({ sql: stmt, error: message, durationMs, startedAt: start, range, position, errorPosition, errorOffset });
+          results.push({ sql: stmt, error: message, durationMs, startedAt: start, range, position, errorPosition, errorOffset, ...(attachmentId !== undefined ? { attachmentId } : {}) });
           logger.error(`Batch statement failed at line ${errorPosition.line}: ${message}`);
           this.logHistory(stmt, resolved.connectionOptions, durationMs, undefined, err?.message ?? String(err), resolved.documentUri);
         }
@@ -860,6 +915,39 @@ export interface ClientI<K extends Firebird.Database | Attachment> {
   /** Optional: fake/test ClientI implementations that never exercise create/drop can omit these. */
   createDatabase?(connectionOptions: ConnectionOptions): Promise<void>;
   dropDatabase?(connectionOptions: ConnectionOptions): Promise<void>;
+  /** Optional: resolves and caches `CURRENT_CONNECTION` (`MON$ATTACHMENT_ID`) for a physical attachment. */
+  getAttachmentId?(connection: K): Promise<number | undefined>;
+}
+
+const PHYSICAL_ATTACHMENT_IDS = new WeakMap<object, number>();
+
+async function queryAndCacheAttachmentId<K extends object>(
+  client: Pick<ClientI<any>, "queryPromise">,
+  connection: K
+): Promise<number | undefined> {
+  if (!connection || typeof connection !== "object") {
+    return undefined;
+  }
+  const cached = PHYSICAL_ATTACHMENT_IDS.get(connection);
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    const rows = await client.queryPromise<{ ATTACHMENT_ID?: unknown }>(
+      connection,
+      currentAttachmentIdQuery(),
+      [],
+      { readOnly: true }
+    );
+    const id = Number(rows?.[0]?.ATTACHMENT_ID);
+    if (Number.isInteger(id) && id > 0) {
+      PHYSICAL_ATTACHMENT_IDS.set(connection, id);
+      return id;
+    }
+  } catch {
+    // Non-fatal: older engines or mocked objects simply report undefined.
+  }
+  return undefined;
 }
 
 /**
@@ -901,6 +989,9 @@ export function toNodeFirebirdOptions(connectionOptions: ConnectionOptions): Fir
 }
 
 export class NodeClient implements ClientI<Firebird.Database> {
+  public getAttachmentId(connection: Firebird.Database): Promise<number | undefined> {
+    return queryAndCacheAttachmentId(this, connection);
+  }
   /**
    * Runs `sql` in its own transaction, built manually (rather than the simpler `connection.query()`)
    * so firebird.transaction.* settings can be applied — `Database.query()`/`execute()` always call
@@ -996,6 +1087,9 @@ export class NodeClient implements ClientI<Firebird.Database> {
 }
 
 export class NativeClient implements ClientI<Attachment> {
+  public getAttachmentId(connection: Attachment): Promise<number | undefined> {
+    return queryAndCacheAttachmentId(this, connection);
+  }
 
   constructor(pathExt: string) {
     if (!fs.existsSync(path.join(pathExt, 'node_modules/node-firebird-native-api/build/Release'))) {

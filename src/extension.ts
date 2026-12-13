@@ -2879,6 +2879,109 @@ export function activate(context: ExtensionContext) {
     })
   );
 
+  /* COMMAND: structurally compare two execution plans side-by-side (two statements, active vs
+     pinned session baseline, or two raw PLAN (...) strings) */
+  context.subscriptions.push(
+    commands.registerCommand("firebird.compareQueryPlans", async () => {
+      const editor = window.activeTextEditor;
+      const editorText = editor?.document.languageId === "sql"
+        ? (editor.selection.isEmpty ? editor.document.getText() : editor.document.getText(editor.selection))
+        : "";
+      const editorStmts = editorText ? splitStatementsWithOffsets(editorText).map(s => s.text) : [];
+      const pinned = firebirdQueryPlanView.getPinnedBaseline();
+      const conn = Global.activeConnection;
+
+      const choices: Array<{ label: string; description: string; mode: "editorPair" | "againstPinned" | "promptSql" | "promptRaw" }> = [];
+      if (editorStmts.length >= 2) {
+        choices.push({
+          label: "Compare first two statements in active editor",
+          description: `${truncateSql(editorStmts[0], 32)} vs ${truncateSql(editorStmts[1], 32)}`,
+          mode: "editorPair",
+        });
+      }
+      if (pinned && editorStmts.length >= 1) {
+        choices.push({
+          label: "Compare active statement against pinned baseline",
+          description: `${pinned.label} vs ${truncateSql(editorStmts[0], 36)}`,
+          mode: "againstPinned",
+        });
+      }
+      choices.push(
+        {
+          label: "Enter two SQL statements to compare…",
+          description: "Fetches estimated PLAN for both statements on the active database",
+          mode: "promptSql",
+        },
+        {
+          label: "Compare two raw PLAN (...) strings…",
+          description: "Offline structural comparison — no database connection required",
+          mode: "promptRaw",
+        }
+      );
+
+      const picked = choices.length === 1
+        ? choices[0]
+        : await window.showQuickPick(choices, { placeHolder: "Select two execution plans to compare" });
+      if (!picked) { return; }
+
+      try {
+        if (picked.mode === "editorPair") {
+          const [plan1, plan2] = await Promise.all([
+            Driver.getQueryPlan(editorStmts[0], conn),
+            Driver.getQueryPlan(editorStmts[1], conn),
+          ]);
+          firebirdQueryPlanView.openComparison(
+            plan1,
+            plan2,
+            { baseline: truncateSql(editorStmts[0], 48), candidate: truncateSql(editorStmts[1], 48) },
+            conn
+          );
+          return;
+        }
+        if (picked.mode === "againstPinned" && pinned) {
+          const candidatePlan = await Driver.getQueryPlan(editorStmts[0], conn);
+          firebirdQueryPlanView.openComparison(
+            pinned.raw,
+            candidatePlan,
+            { baseline: pinned.label, candidate: truncateSql(editorStmts[0], 48) },
+            conn
+          );
+          return;
+        }
+        if (picked.mode === "promptSql") {
+          const sql1 = await window.showInputBox({ prompt: "Baseline SQL statement (#1)", ignoreFocusOut: true });
+          if (!sql1?.trim()) { return; }
+          const sql2 = await window.showInputBox({ prompt: "Candidate SQL statement (#2)", ignoreFocusOut: true });
+          if (!sql2?.trim()) { return; }
+          const [plan1, plan2] = await Promise.all([
+            Driver.getQueryPlan(sql1, conn),
+            Driver.getQueryPlan(sql2, conn),
+          ]);
+          firebirdQueryPlanView.openComparison(
+            plan1,
+            plan2,
+            { baseline: truncateSql(sql1, 48), candidate: truncateSql(sql2, 48) },
+            conn
+          );
+          return;
+        }
+        const raw1 = await window.showInputBox({
+          prompt: "Baseline Firebird PLAN text (e.g. PLAN (EMP NATURAL))",
+          ignoreFocusOut: true,
+        });
+        if (!raw1?.trim()) { return; }
+        const raw2 = await window.showInputBox({
+          prompt: "Candidate Firebird PLAN text (e.g. PLAN (EMP INDEX (IDX_EMP_DEPT)))",
+          ignoreFocusOut: true,
+        });
+        if (!raw2?.trim()) { return; }
+        firebirdQueryPlanView.openComparison(raw1, raw2, { baseline: "Baseline Plan", candidate: "Candidate Plan" });
+      } catch (err: any) {
+        logger.showError(`Could not compare plans: ${err?.message ?? err}`);
+      }
+    })
+  );
+
   /* COMMAND: open a history entry in the editor */
   context.subscriptions.push(
     commands.registerCommand("firebird.history.open", async (item: QueryHistoryItem) => {

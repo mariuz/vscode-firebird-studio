@@ -744,6 +744,11 @@
         "category": "Firebird"
       },
       {
+        "command": "firebird.compareQueryPlans",
+        "title": "Compare Execution Plans...",
+        "category": "Firebird"
+      },
+      {
         "command": "firebird.history.open",
         "title": "Open in Editor",
         "category": "Firebird"
