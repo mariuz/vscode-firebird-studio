@@ -91,9 +91,30 @@ export class TreeItem {
   ) {}
 }
 
-// ── ThemeIcon ─────────────────────────────────────────────────────────────────
+// ── ThemeIcon & ThemeColor ────────────────────────────────────────────────────
 export class ThemeIcon {
   constructor(public readonly id: string) {}
+}
+
+export class ThemeColor {
+  constructor(public readonly id: string) {}
+}
+
+// ── Disposable ────────────────────────────────────────────────────────────────
+export class Disposable {
+  constructor(private readonly _callOnDispose?: () => any) {}
+
+  static from(...disposableLikes: Array<{ dispose: () => any } | undefined>): Disposable {
+    return new Disposable(() => {
+      for (const d of disposableLikes) {
+        d?.dispose?.();
+      }
+    });
+  }
+
+  dispose(): any {
+    return this._callOnDispose?.();
+  }
 }
 
 // ── EventEmitter ─────────────────────────────────────────────────────────────
@@ -162,6 +183,7 @@ export const workspace = {
   onDidOpenTextDocument: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
   onDidChangeTextDocument: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
   onDidCloseTextDocument: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
+  onDidSaveTextDocument: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
   onDidChangeWorkspaceFolders: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
   onDidChangeConfiguration: (_handler: any) => ({ dispose: () => { /* no-op */ } }),
   createFileSystemWatcher: (_glob: string) => ({
@@ -227,7 +249,9 @@ export const window = {
     dispose: () => { /* no-op */ },
   }),
   registerWebviewViewProvider: (_viewId: string, _provider: any, _options?: any) => ({ dispose: () => {} }),
+  onDidChangeActiveTextEditor: (_handler: any) => ({ dispose: () => {} }),
   activeTextEditor: undefined as any,
+  visibleTextEditors: [] as any[],
 };
 
 // ── ExtensionContext helpers ──────────────────────────────────────────────────

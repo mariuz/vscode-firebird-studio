@@ -163,13 +163,13 @@ async function runPrimaryAction(
       case "TABLE": {
         const node = new NodeTable(connectionOptions, result.name);
         const rows = await node.selectAllRecords();
-        firebirdQueryResults.display(rows, getOptions().recordsPerPage, result.name);
+        firebirdQueryResults.display(rows, getOptions().recordsPerPage, result.name, { connection: connectionOptions });
         return;
       }
       case "VIEW": {
         const node = new NodeView(connectionOptions, result.name);
         const rows = await node.selectAllRecords();
-        firebirdQueryResults.display(rows, getOptions().recordsPerPage, result.name);
+        firebirdQueryResults.display(rows, getOptions().recordsPerPage, result.name, { connection: connectionOptions });
         return;
       }
       case "PROCEDURE": {
@@ -189,7 +189,7 @@ async function runPrimaryAction(
       }
       case "GENERATOR": {
         const rows = await Driver.runQuery(generatorCurrentValueQuery(result.name), connectionOptions);
-        firebirdQueryResults.display(rows, getOptions().recordsPerPage);
+        firebirdQueryResults.display(rows, getOptions().recordsPerPage, undefined, { connection: connectionOptions });
         return;
       }
     }

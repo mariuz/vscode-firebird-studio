@@ -95,6 +95,15 @@ $(() => {
   window.addEventListener("message", event => {
     const msg = event.data;
 
+    // A setting changed while results are open. Only styling is affected, so this toggles a class
+    // rather than re-rendering: the grid's sort, filter, page and staged edits all survive it.
+    if (msg.command === "gridOptions") {
+      if (msg.data && typeof msg.data.highlightNullValues === "boolean") {
+        applyNullHighlight(msg.data.highlightNullValues);
+      }
+      return;
+    }
+
     if (msg.command === "batchData") {
       shortcuts = msg.data.shortcuts || {};
       applyResultsFont(msg.data.resultsFontSize, msg.data.resultsFontFamily);
@@ -104,7 +113,9 @@ $(() => {
       messagesIncludeTimestamps = msg.data.messagesIncludeTimestamps !== false;
       showBatchMessages = msg.data.showBatchMessages !== false;
       freezeFirstColumnByDefault = msg.data.freezeFirstColumnByDefault === true;
+      applyNullHighlight(msg.data.highlightNullValues !== false);
       renderBatch(msg.data.results, msg.data.recordsPerPage);
+      announceStatus(describeBatchAnnouncement(msg.data.results));
       $("body").addClass("loaded");
       return;
     }
@@ -115,11 +126,14 @@ $(() => {
       applyResultsFont(data.resultsFontSize, data.resultsFontFamily);
       activeTableId = null;
       freezeFirstColumnByDefault = data.freezeFirstColumnByDefault === true;
+      applyNullHighlight(data.highlightNullValues !== false);
       if (data.tableBody && data.tableBody.length) {
         $("#zero-results").hide();
         showData(data);
+        announceStatus(describeResultsAnnouncement(data.tableBody.length, data.truncatedFrom));
       } else {
         $("#zero-results").show();
+        announceStatus(describeResultsAnnouncement(0));
         $("body").addClass("loaded");
       }
       return;
@@ -564,7 +578,7 @@ $(() => {
       data: null,
       defaultContent: '<button type="button" class="btn-row-delete" title="Delete row">✕</button>',
       className: "fb-row-actions",
-    }].concat(headers);
+    }].concat(gridColumns(headers));
     const data = tableBody.map(row => [""].concat(row));
 
     // On $table itself rather than $(`#${tableId}`): an id lookup searches the *document*, so it
@@ -724,6 +738,7 @@ $(() => {
             applyingRows = false;
           }
           refreshPager();
+          announceStatus(pageRangeLabel(offset, shown, hasMore));
         });
       }
 
@@ -776,7 +791,11 @@ $(() => {
       // here rather than at each caller, since every selection change funnels through this
       // function already.
       const sel = getSelectedGrid();
-      $selectionStats.text(sel ? formatSelectionStats(computeSelectionStats(sel.rows)) : "");
+      const statsText = sel ? formatSelectionStats(computeSelectionStats(sel.rows)) : "";
+      $selectionStats.text(statsText);
+      if (statsText) {
+        announceStatus(statsText);
+      }
     }
 
     function getSelectedGrid() {
@@ -1155,6 +1174,7 @@ $(() => {
       }
       $chartContainer.html(svg);
       $chartNote.text(tableBody.length > CHART_MAX_ROWS ? `Showing first ${CHART_MAX_ROWS} of ${tableBody.length} rows.` : "");
+      announceStatus(describeChartAnnouncement(type, headers[xIndex]?.title, headers[yIndex]?.title, rows.length));
     }
 
     $chartToggle.on("click", () => {
@@ -1237,6 +1257,76 @@ $(() => {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  // ── Cell rendering (pure — no DOM/jQuery) ────────────────────────────────────────────────
+  //
+  // DataTables 1.10 writes a cell's *display* value with innerHTML. Row values are database
+  // content, so without a renderer a VARCHAR holding "<b>x</b>" rendered bold, one holding the text
+  // "<null>" rendered as nothing at all, and one holding an <img onerror=...> ran script in this
+  // webview. Column titles go through the same innerHTML path, and a quoted alias can hold anything.
+  //
+  // Only the "display" rendering is escaped. Sort, filter and the row data that Edit Data, copy,
+  // charts and aggregates read all keep the raw values, so nothing downstream changes.
+
+  /** How encodeRow() (src/result-view/index.ts) sends SQL NULL; kept in step with row-edit.ts. */
+  const NULL_SENTINEL = "&lt;null&gt;";
+
+  function renderCell(data, type) {
+    if (type !== "display") { return data; }
+    if (data === NULL_SENTINEL) {
+      // Same visible text as before ("<null>"), so cell copy and the Edit Data convention of
+      // typing <null> to write NULL are unchanged. The span is what the highlight styles.
+      return '<span class="fb-null">&lt;null&gt;</span>';
+    }
+    if (data === null || data === undefined) { return ""; }
+    return escHtml(data);
+  }
+
+  function gridColumns(headers) {
+    return headers.map(h => ({ title: escHtml(h.title), render: renderCell }));
+  }
+
+  function applyNullHighlight(enabled) {
+    $("body").toggleClass("fb-highlight-nulls", enabled !== false);
+  }
+
+  // ── Screen-reader announcements (aria-live="polite") ─────────────────────────────────────
+
+  function describeResultsAnnouncement(rowCount, truncatedFrom) {
+    const count = Number(rowCount) || 0;
+    const base = count === 1 ? "Query results loaded: 1 row." : `Query results loaded: ${count} rows.`;
+    if (truncatedFrom && truncatedFrom > count) {
+      return `${base} Showing first ${count} of ${truncatedFrom} rows.`;
+    }
+    return base;
+  }
+
+  function describeBatchAnnouncement(results) {
+    if (!Array.isArray(results) || results.length === 0) {
+      return "Batch completed: 0 statements.";
+    }
+    if (results.length === 1) {
+      const r = results[0];
+      if (r.error) {
+        return `Query failed: ${r.error}`;
+      }
+      const rows = Array.isArray(r.tableBody) ? r.tableBody.length : (r.rowCount || 0);
+      return describeResultsAnnouncement(rows, r.truncatedFrom);
+    }
+    return `Batch completed: ${summarizeMessages(buildMessageRows(results, true))}.`;
+  }
+
+  function describeChartAnnouncement(type, xTitle, yTitle, pointCount) {
+    const kind = String(type || "bar");
+    const x = xTitle || "X";
+    const y = yTitle || "Y";
+    return `Chart updated: ${kind} chart of ${y} by ${x} (${pointCount} rows).`;
+  }
+
+  function announceStatus(text) {
+    if (!text) { return; }
+    $("#fb-sr-status").text(text);
   }
 
   // ── Copy-selection-as-SQL helpers (pure — no DOM/jQuery) ────────────────────
@@ -1667,6 +1757,8 @@ $(() => {
       formatMessageTime, messageOutcome, buildMessageRows, summarizeMessages, buildMessagesText,
       computeSelectionStats, formatSelectionStats,
       resultsFontProperties,
+      renderCell, gridColumns, NULL_SENTINEL,
+      describeResultsAnnouncement, describeBatchAnnouncement, describeChartAnnouncement,
       playSyntheticChime, playCompletionChime,
     };
   }

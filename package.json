@@ -983,6 +983,11 @@
           "default": false,
           "markdownDescription": "Freeze the first column by default in query result grids, mirroring vscode-mssql's `mssql.resultsGrid.freezeFirstColumnByDefault`. The first column stays pinned to the left when scrolling horizontally."
         },
+        "firebird.resultsGrid.highlightNullValues": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Highlight SQL `NULL` cells in query result grids with a theme-aware style, so a NULL cannot be mistaken for the text `<null>` or an empty string. Mirrors vscode-pgsql's `pgsql.resultsGrid.highlightNullValues`. Changing it restyles results already open, with no need to rerun the query."
+        },
         "firebird.results.showBatchMessages": {
           "type": "boolean",
           "default": true,

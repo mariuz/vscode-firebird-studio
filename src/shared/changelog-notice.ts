@@ -30,3 +30,31 @@ export function summarizeChangelogEntry(entry: string, maxLength = 220): string 
   if (joined.length <= maxLength) { return joined; }
   return joined.slice(0, maxLength - 1).trimEnd() + "…";
 }
+
+export type WhatsNewDecision = "none" | "defer" | "recordOnly" | "showAndRecord";
+
+/**
+ * Decides what activation should do with the one-time "What's New" notification:
+ * - `"defer"` when running inside an agent-managed workspace (`workspace.isAgentManaged`), so no
+ *   toast pops up inside an autonomous agent session *and* `LastShownVersionKey` is left untouched
+ *   for the next human editor window;
+ * - `"none"` on same-version reloads;
+ * - `"recordOnly"` on first-ever install (no stored previous version);
+ * - `"showAndRecord"` after a version upgrade in an ordinary human window.
+ */
+export function decideWhatsNewAction(
+  previousVersion: string | undefined,
+  currentVersion: string,
+  agentManaged: boolean
+): WhatsNewDecision {
+  if (agentManaged) {
+    return "defer";
+  }
+  if (previousVersion === currentVersion) {
+    return "none";
+  }
+  if (previousVersion === undefined) {
+    return "recordOnly";
+  }
+  return "showAndRecord";
+}

@@ -7,8 +7,14 @@ name: Release
 # useful before either secret exists: tagging still produces a verified, downloadable .vsix and a
 # GitHub Release, and the two publish steps start working the moment the secrets are added.
 #
-#   VSCE_PAT    — Visual Studio Marketplace personal access token (Azure DevOps, Marketplace
-#                 "Manage" scope) for publisher AdrianMariusPopa.
+#   VSCE_TRUSTED_PUBLISHING (repository variable, set to 'true')
+#               — Enables passwordless OIDC Trusted Publishing to the Visual Studio Marketplace
+#                 (VS Code 1.144+ / @vscode/vsce 4.x `--oidc`), exchanging GitHub Actions'
+#                 short-lived `id-token` directly with `marketplace.visualstudio.com` without
+#                 storing an expiring PAT secret.
+#   VSCE_PAT    — Fallback Visual Studio Marketplace personal access token (Azure DevOps,
+#                 Marketplace "Manage" scope) for publisher AdrianMariusPopa when OIDC Trusted
+#                 Publishing is not enabled.
 #   OVSX_TOKEN  — Open VSX access token from https://open-vsx.org/user-settings/tokens.
 #
 # One-time step for Open VSX before the first publish, which cannot be automated here because it
@@ -33,6 +39,8 @@ on:
 permissions:
   # Creating the GitHub Release and uploading the .vsix to it.
   contents: write
+  # Short-lived OIDC token exchange for VS Marketplace Trusted Publishing (`vsce publish --oidc`).
+  id-token: write
 
 jobs:
   release:
@@ -41,6 +49,7 @@ jobs:
       # `secrets` cannot be used in an `if:` directly, so the presence of each token is turned into
       # a plain string here. Comparing to '' evaluates before interpolation, so no secret value is
       # ever written into the environment.
+      USE_VSCE_OIDC: ${{ vars.VSCE_TRUSTED_PUBLISHING == 'true' }}
       HAS_VSCE_PAT: ${{ secrets.VSCE_PAT != '' }}
       HAS_OVSX_TOKEN: ${{ secrets.OVSX_TOKEN != '' }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
@@ -50,7 +59,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Aligned with ci.yml/vsix-smoke.yml, and satisfies @vscode/vsce 4.x (`--oidc`), which
+          # requires Node >= 22.
+          node-version: "24"
 
       # `npm install`, not `npm ci`, and no `cache: npm` — this repository does not commit a
       # package-lock.json (it is in .gitignore), and both of those require one. `npm ci` fails
@@ -121,8 +132,12 @@ jobs:
           body_path: release-notes.md
           name: v${{ steps.version.outputs.version }}
 
-      - name: Publish to the Visual Studio Marketplace
-        if: env.DRY_RUN != 'true' && env.HAS_VSCE_PAT == 'true'
+      - name: Publish to the Visual Studio Marketplace (OIDC Trusted Publishing)
+        if: env.DRY_RUN != 'true' && env.USE_VSCE_OIDC == 'true'
+        run: npx @vscode/vsce@^4 publish --oidc --no-dependencies --packagePath "${{ steps.version.outputs.vsix }}"
+
+      - name: Publish to the Visual Studio Marketplace (PAT fallback)
+        if: env.DRY_RUN != 'true' && env.USE_VSCE_OIDC != 'true' && env.HAS_VSCE_PAT == 'true'
         run: npx @vscode/vsce publish --no-dependencies --packagePath "${{ steps.version.outputs.vsix }}"
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
@@ -142,10 +157,11 @@ jobs:
         if: always()
         run: |
           echo "Dry run:               ${DRY_RUN:-false}"
-          echo "VS Marketplace token:  ${HAS_VSCE_PAT}"
+          echo "VS Marketplace OIDC:   ${USE_VSCE_OIDC}"
+          echo "VS Marketplace PAT:    ${HAS_VSCE_PAT}"
           echo "Open VSX token:        ${HAS_OVSX_TOKEN}"
-          if [ "$HAS_VSCE_PAT" != "true" ]; then
-            echo "::warning::VSCE_PAT is not configured — skipped publishing to the Visual Studio Marketplace."
+          if [ "$USE_VSCE_OIDC" != "true" ] && [ "$HAS_VSCE_PAT" != "true" ]; then
+            echo "::warning::Neither VSCE_TRUSTED_PUBLISHING (OIDC) nor VSCE_PAT is configured — skipped publishing to the Visual Studio Marketplace."
           fi
           if [ "$HAS_OVSX_TOKEN" != "true" ]; then
             echo "::warning::OVSX_TOKEN is not configured — skipped publishing to Open VSX."

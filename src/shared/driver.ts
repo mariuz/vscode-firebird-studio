@@ -179,6 +179,8 @@ export interface HistoryLogEntry {
   rowCount?: number;
   durationMs: number;
   error?: string;
+  /** URI of the SQL editor document this statement originated from, when run from an editor. */
+  documentUri?: string;
 }
 
 /**
@@ -272,7 +274,8 @@ export class Driver {
     connectionOptions: ConnectionOptions | undefined,
     durationMs: number,
     rowCount?: number,
-    error?: string
+    error?: string,
+    documentUri?: string
   ): void {
     if (!this.historyLogger) {
       return;
@@ -284,6 +287,7 @@ export class Driver {
       rowCount,
       durationMs,
       error,
+      ...(documentUri ? { documentUri } : {}),
     });
   }
 
@@ -327,9 +331,11 @@ export class Driver {
     sql?: string,
     connectionOptions?: ConnectionOptions,
     params?: any[],
-    cancellationToken?: CancellationToken
+    cancellationToken?: CancellationToken,
+    documentUri?: string
   ): Promise<any> {
     logger.debug("Run Query start...");
+    let resolvedDocUri = documentUri;
 
     if (!sql && !window.activeTextEditor) {
       return Promise.reject({
@@ -360,6 +366,7 @@ export class Driver {
     // finally check if empty sql document
     if (!sql) {
       const activeTextEditor = window.activeTextEditor;
+      resolvedDocUri = resolvedDocUri ?? activeTextEditor?.document.uri.toString();
       const selection = activeTextEditor!.selection;
       if (selection.isEmpty) {
         sql = activeTextEditor!.document.getText();
@@ -457,13 +464,13 @@ export class Driver {
             });
           });
           logger.info("Finished Firebird query, displaying results... ");
-          this.logHistory(sql, connectionOptions, durationMs, result.length);
+          this.logHistory(sql, connectionOptions, durationMs, result.length, undefined, resolvedDocUri);
           return result;
         } else {
           // because node-firebird plugin doesn't have callback on successfull ddl statements (test further)
           logger.info("Finished Firebird query.");
           const ddl = this.constructResponse(sql);
-          this.logHistory(sql, connectionOptions, durationMs);
+          this.logHistory(sql, connectionOptions, durationMs, undefined, undefined, resolvedDocUri);
           return ([{message: `${ddl} command executed successfully!`}]);
         }
       } catch (err: any) {
@@ -471,7 +478,7 @@ export class Driver {
           throw { notify: false, cancelled: true, message: "Query was cancelled by user." };
         }
         Global.reportConnectionOutcome(connectionOptions.id, err);
-        this.logHistory(sql, connectionOptions, Date.now() - start, undefined, err?.message ?? String(err));
+        this.logHistory(sql, connectionOptions, Date.now() - start, undefined, err?.message ?? String(err), resolvedDocUri);
         throw err;
       }
     } finally {
@@ -493,8 +500,9 @@ export class Driver {
    */
   private static async resolveSqlAndConnection(
     sql?: string,
-    connectionOptions?: ConnectionOptions
-  ): Promise<{ sql: string; connectionOptions: ConnectionOptions }> {
+    connectionOptions?: ConnectionOptions,
+    documentUri?: string
+  ): Promise<{ sql: string; connectionOptions: ConnectionOptions; documentUri?: string }> {
     if (!sql && !window.activeTextEditor) {
       throw { notify: true, message: "No SQL document opened!", options: ["Cancel", "New SQL Document"] };
     }
@@ -504,8 +512,11 @@ export class Driver {
     if (!connectionOptions && !Global.activeConnection) {
       throw { notify: true, message: "No Firebird database selected!", options: ["Cancel", "Set Active Database"] };
     }
+    let resolvedDocUri = documentUri;
     if (!sql) {
-      sql = activeEditorSql()?.sql;
+      const fromEditor = activeEditorSql();
+      sql = fromEditor?.sql;
+      resolvedDocUri = resolvedDocUri ?? fromEditor?.document?.uri?.toString();
       if (!sql) {
         throw { notify: false, empty: true, sql: "", message: describeEmptyBatch("") };
       }
@@ -515,7 +526,7 @@ export class Driver {
       throw { notify: true, message: "No active Firebird connection selected." };
     }
     connectionOptions = await this.resolvePassword(connectionOptions);
-    return { sql, connectionOptions };
+    return { sql, connectionOptions, documentUri: resolvedDocUri };
   }
 
   /**
@@ -525,11 +536,12 @@ export class Driver {
   public static async runBatch(
     sql?: string,
     connectionOptions?: ConnectionOptions,
-    cancellationToken?: CancellationToken
+    cancellationToken?: CancellationToken,
+    documentUri?: string
   ): Promise<BatchResult[]> {
     logger.debug("runBatch start...");
 
-    const resolved = await this.resolveSqlAndConnection(sql, connectionOptions);
+    const resolved = await this.resolveSqlAndConnection(sql, connectionOptions, documentUri);
     // …WithOffsets rather than the text-only split: every result carries where its statement sat
     // in the text, which is what lets a failure on statement 40 of 60 name a line instead of
     // leaving the user to count semicolons.
@@ -631,7 +643,7 @@ export class Driver {
               });
             });
             results.push({ sql: stmt, rows, durationMs, startedAt: start, range, position });
-            this.logHistory(stmt, resolved.connectionOptions, durationMs, rows.length);
+            this.logHistory(stmt, resolved.connectionOptions, durationMs, rows.length, undefined, resolved.documentUri);
           } else {
             const ddl = this.constructResponse(stmt);
             results.push({
@@ -642,7 +654,7 @@ export class Driver {
               range,
               position,
             });
-            this.logHistory(stmt, resolved.connectionOptions, durationMs);
+            this.logHistory(stmt, resolved.connectionOptions, durationMs, undefined, undefined, resolved.documentUri);
           }
         } catch (err: any) {
           if (cancelled || cancellationToken?.isCancellationRequested) {
@@ -659,7 +671,7 @@ export class Driver {
           const errorOffset = within ? statement.start + offsetAt(stmt, within) : statement.start;
           results.push({ sql: stmt, error: message, durationMs, startedAt: start, range, position, errorPosition, errorOffset });
           logger.error(`Batch statement failed at line ${errorPosition.line}: ${message}`);
-          this.logHistory(stmt, resolved.connectionOptions, durationMs, undefined, err?.message ?? String(err));
+          this.logHistory(stmt, resolved.connectionOptions, durationMs, undefined, err?.message ?? String(err), resolved.documentUri);
         }
       }
 

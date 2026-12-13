@@ -15,6 +15,9 @@ import { interpretPlanText, PlanInterpretation, extractNaturalScanTables, IndexM
 import { ActualPlanNode } from "../shared/actual-plan";
 import { logger } from "../logger/logger";
 import { getOptions } from "../config";
+import { ConnectionOptions } from "../interfaces";
+import { getConnectionLabel } from "../shared/utils";
+import { resultsPanelTitle } from "./results-title";
 
 type ActualPlanResult = { nodes: ActualPlanNode[] } | { error: string };
 
@@ -121,10 +124,23 @@ export interface RevealStatementRequest {
 /** Payload for the "viewTableDiagram" message sent from the webview's "🗺 View Table Diagram" button. */
 export interface ViewTableDiagramRequest {
   tableName: string;
+  /** The connection the result came from, so the diagram opens on that database. */
+  connection?: ConnectionOptions;
 }
 
 export default class ResultView extends QueryResultsView implements Disposable {
   private resultSet?: ResultSet;
+  /**
+   * The connection the rows on screen came from. Every follow-up query this panel makes (paging,
+   * primary-key lookup, plans, Edit Data's Apply) runs on it explicitly.
+   *
+   * Those calls used to pass no connection, so the driver resolved one from `Global.activeConnection`.
+   * That is the *focused editor's* connection, and while the results webview has focus there is no
+   * focused text editor, so it fell back to the window-wide connection: whichever was picked last.
+   * With two editors bound to two databases, applying an edit to a result from the first could run
+   * the UPDATE against the second.
+   */
+  private resultConnection?: ConnectionOptions;
   private resultTableName?: string;
   /** The statement behind `resultSet`, when the caller knows it — see {@link display}. */
   private resultSql?: string;
@@ -209,6 +225,17 @@ export default class ResultView extends QueryResultsView implements Disposable {
   }
 
   /**
+   * Records which connection the incoming result came from, and titles the panel after it.
+   * Callers that know the connection pass it. The fallback reads the active connection at display
+   * time, which is right for every caller that displays as soon as its query returns.
+   */
+  private labelWith(connection: ConnectionOptions | undefined): void {
+    this.resultConnection = connection ?? Global.activeConnection;
+    const { title, description } = resultsPanelTitle(this.resultConnection);
+    this.setHostTitle(title, description);
+  }
+
+  /**
    * Display a single (legacy) result set. `tableName`, when known, pre-fills row editing.
    *
    * `source` describes where the rows came from, for callers that build their own statement:
@@ -220,8 +247,9 @@ export default class ResultView extends QueryResultsView implements Disposable {
     resultSet: any,
     recordsPerPage: string,
     tableName?: string,
-    source?: { sql?: string; probedForMore?: boolean }
+    source?: { sql?: string; probedForMore?: boolean; connection?: ConnectionOptions }
   ) {
+    this.labelWith(source?.connection);
     this.resultSet = resultSet;
     this.resultTableName = tableName;
     this.resultSql = source?.sql;
@@ -246,7 +274,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
     resultSet: any,
     recordsPerPage: string,
     tableName: string,
-    source?: { sql?: string; probedForMore?: boolean }
+    source?: { sql?: string; probedForMore?: boolean; connection?: ConnectionOptions }
   ) {
     this.display(resultSet, recordsPerPage, tableName, source);
     this.autoEdit = true;
@@ -259,8 +287,13 @@ export default class ResultView extends QueryResultsView implements Disposable {
    * reported line can be a link back to it. Bookmarks and history re-runs pass nothing: their SQL
    * has no place in an editor to jump to, and offering a dead link is worse than printing the
    * line plainly.
+   *
+   * `connection` is the connection the batch *ran on*, captured by the caller when the run
+   * started. Reading the active connection here instead would mislabel a long run if the user
+   * switched editors while it ran.
    */
-  displayBatch(batchResults: BatchResult[], recordsPerPage: string, revealable = false) {
+  displayBatch(batchResults: BatchResult[], recordsPerPage: string, revealable = false, connection?: ConnectionOptions) {
+    this.labelWith(connection);
     this.revealable = revealable;
     this.batchResults = batchResults.map(r => this.prepareBatchResult(r));
     this.resultSet = undefined;
@@ -332,7 +365,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
       // ConnectionOptions to open it against (that comes from Global.activeConnection on the
       // extension-host side, the same source row editing's own applyChanges() already resolves
       // its connection from).
-      this.emit("viewTableDiagram", message.data as ViewTableDiagramRequest);
+      this.emit("viewTableDiagram", { ...(message.data as ViewTableDiagramRequest), connection: this.resultConnection });
       return;
     }
   }
@@ -348,7 +381,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
     const {
       shortcuts, resultsFontSize, resultsFontFamily, maxResultRows,
       messagesDefaultOpen, messagesIncludeTimestamps,
-      freezeFirstColumnByDefault, showBatchMessages,
+      freezeFirstColumnByDefault, showBatchMessages, highlightNullValues,
     } = getOptions();
     const engineMajor = await this.engineMajorVersion();
 
@@ -362,7 +395,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
         data: {
           results, recordsPerPage: this.recordsPerPage, shortcuts, resultsFontSize, resultsFontFamily,
           revealable: this.revealable, messagesDefaultOpen, messagesIncludeTimestamps,
-          freezeFirstColumnByDefault, showBatchMessages,
+          freezeFirstColumnByDefault, showBatchMessages, highlightNullValues,
         },
       });
     } else if (!this.resultSet) {
@@ -370,7 +403,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
         command: "message",
         data: {
           tableHeader: [], tableBody: [], recordsPerPage: this.recordsPerPage, shortcuts,
-          resultsFontSize, resultsFontFamily, freezeFirstColumnByDefault,
+          resultsFontSize, resultsFontFamily, freezeFirstColumnByDefault, highlightNullValues,
         },
       });
     } else {
@@ -385,6 +418,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
           resultsFontSize,
           resultsFontFamily,
           freezeFirstColumnByDefault,
+          highlightNullValues,
           paging: buildPagingInfo(
             this.resultSql,
             engineMajor,
@@ -406,7 +440,8 @@ export default class ResultView extends QueryResultsView implements Disposable {
 
   private async engineMajorVersion(): Promise<number> {
     try {
-      return await getEngineMajorVersion(Global.activeConnection?.id, sql => Driver.runQuery(sql));
+      const conn = this.resultConnection;
+      return await getEngineMajorVersion(conn?.id ?? Global.activeConnection?.id, sql => Driver.runQuery(sql, conn));
     } catch {
       return 0; // no paging rather than a failed page fetch in the user's face
     }
@@ -440,7 +475,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
       // and never in the webview: identifier validation and value binding belong on this side.
       const base = table ? buildFilteredTableQuery(table, filters ?? [], sort) : { sql, params: [] };
       const rows: any[] =
-        (await Driver.runQuery(buildPagedQuery(base.sql, offset, pageSize + 1), undefined, base.params)) ?? [];
+        (await Driver.runQuery(buildPagedQuery(base.sql, offset, pageSize + 1), this.resultConnection, base.params)) ?? [];
       const hasMore = rows.length > pageSize;
       const page = hasMore ? rows.slice(0, pageSize) : rows;
       const decoder = new TextDecoder();
@@ -471,14 +506,14 @@ export default class ResultView extends QueryResultsView implements Disposable {
     let result = this.planCache.get(sql);
     if (!result) {
       try {
-        const planText = await Driver.getQueryPlan(sql);
+        const planText = await Driver.getQueryPlan(sql, this.resultConnection);
         let indexMetadata: IndexMetadataRow[] | undefined;
         try {
           const preliminary = interpretPlanText(planText);
           if (!("error" in preliminary) && preliminary.blocks) {
             const naturalTables = extractNaturalScanTables(preliminary.blocks);
             if (naturalTables.length > 0) {
-              indexMetadata = await Driver.getTableIndexMetadata(naturalTables);
+              indexMetadata = await Driver.getTableIndexMetadata(naturalTables, this.resultConnection);
             }
           }
         } catch {
@@ -504,7 +539,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
     let result = this.actualPlanCache.get(sql);
     if (!result) {
       try {
-        const nodes = await Driver.getActualPlan(sql);
+        const nodes = await Driver.getActualPlan(sql, this.resultConnection);
         result = { nodes };
       } catch (err: any) {
         result = { error: err?.message ?? String(err) };
@@ -525,7 +560,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
       return [];
     }
     try {
-      const rows = await Driver.runQuery(getPrimaryKeyColumnsQuery(tableName));
+      const rows = await Driver.runQuery(getPrimaryKeyColumnsQuery(tableName), this.resultConnection);
       return (rows ?? []).map((r: any) => (r.FIELD_NAME ?? "").toString().trim()).filter(Boolean);
     } catch (err) {
       logger.error(err);
@@ -558,8 +593,9 @@ export default class ResultView extends QueryResultsView implements Disposable {
       counts.delete ? `${counts.delete} delete(s)` : null,
     ].filter(Boolean) as string[]).join(", ");
 
+    const target = this.resultConnection ? ` on ${getConnectionLabel(this.resultConnection)}` : "";
     const answer = await window.showWarningMessage(
-      `Apply ${summary} to ${tableName}?`,
+      `Apply ${summary} to ${tableName}${target}?`,
       { modal: true },
       "Apply"
     );
@@ -575,7 +611,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
       let sql = "";
       try {
         sql = buildStatementForChange(tableName, columns, pkColumns, changes[i]);
-        await Driver.runQuery(sql);
+        await Driver.runQuery(sql, this.resultConnection);
         results.push({ changeIndex: i, sql });
       } catch (err: any) {
         results.push({ changeIndex: i, sql, error: err?.message ?? String(err) });
@@ -717,6 +753,11 @@ export function capRows<T>(rows: T[], maxRows: number): { rows: T[]; truncatedFr
   return { rows: rows.slice(0, maxRows), truncatedFrom: rows.length };
 }
 
+/**
+ * Turns a driver row into the string[] the grid holds. Values are sent as **raw text**, apart from
+ * NULL, which becomes the NULL_SENTINEL (row-edit.ts). Escaping happens in the webview's
+ * renderCell(), and only for display, because Edit Data, copy and charts all need the raw value.
+ */
 function encodeRow(row: any, decoder: TextDecoder): string[] {
   return Object.keys(row).map(field => {
     const v = row[field];

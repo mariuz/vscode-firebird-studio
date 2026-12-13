@@ -60,6 +60,8 @@ export interface Options {
   quickQueries: QuickQuerySlot[];
   /** Freeze the first column by default in query result grids. */
   freezeFirstColumnByDefault: boolean;
+  /** Mark NULL cells in result grids so they cannot be mistaken for text (`firebird.resultsGrid.highlightNullValues`). */
+  highlightNullValues: boolean;
   /** Show per-statement lifecycle messages in the Messages pane after a batch run. */
   showBatchMessages: boolean;
   /** Show real-time query execution status indicator and timer in the status bar. */

@@ -25,7 +25,9 @@ import LanguageServer from "./language-server";
 import * as cp from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {extractChangelogEntry, summarizeChangelogEntry} from "./shared/changelog-notice";
+import {extractChangelogEntry, summarizeChangelogEntry, decideWhatsNewAction} from "./shared/changelog-notice";
+import {isAgentManagedWorkspace} from "./shared/agent-workspace";
+import {registerQueryTimelineIfSupported} from "./query-history/timeline-provider";
 import {extractNamedParameters, rewriteNamedParametersToPositional, coerceParamValue, ParamType} from "./shared/parameterized-query";
 import {formatSQL} from "./shared/sql-formatter";
 import {describeEmptyBatch} from "./shared/sql-splitter";
@@ -92,9 +94,10 @@ function poolingOptions(config: Options): { maxSize: number; idleTimeoutMs: numb
 async function showWhatsNewIfUpdated(context: ExtensionContext): Promise<void> {
   const previousVersion = context.globalState.get<string>(Constants.LastShownVersionKey);
   const currentVersion = Constants.Version;
-  if (previousVersion === currentVersion) { return; }
+  const decision = decideWhatsNewAction(previousVersion, currentVersion, isAgentManagedWorkspace());
+  if (decision === "none" || decision === "defer") { return; }
   await context.globalState.update(Constants.LastShownVersionKey, currentVersion);
-  if (previousVersion === undefined) { return; }
+  if (decision === "recordOnly") { return; }
 
   try {
     const changelogPath = path.join(context.extensionPath, "CHANGELOG.md");
@@ -230,11 +233,28 @@ export function activate(context: ExtensionContext) {
      doesn't grow unbounded across a long session. */
   context.subscriptions.push(
     window.onDidChangeActiveTextEditor(() => {
+      const activeEditor = window.activeTextEditor;
+      const activeUri = activeEditor?.document.uri.toString();
+      const prevActiveUri = Global.trackActiveUri(activeUri);
+
+      if (activeEditor) {
+        const visibleUris = new Set(
+          (window.visibleTextEditors ?? []).map(ed => ed.document.uri.toString())
+        );
+        Global.adoptSavedUntitledConnection(activeEditor.document, {
+          prevActiveUri,
+          openDocuments: workspace.textDocuments,
+          visibleUris,
+          onAdopt: (fromUri, toUri) => {
+            void queryHistoryProvider.retargetDocument(fromUri, toUri);
+          },
+        });
+      }
+
       Global.refreshStatusBarForActiveEditor();
 
       // newEditorConnectionBehavior: when opening a new sql file, apply the
       // configured connection strategy if the editor has no binding yet.
-      const activeEditor = window.activeTextEditor;
       if (!activeEditor) { return; }
       const uri = activeEditor.document.uri.toString();
       const lang = activeEditor.document.languageId;
@@ -244,6 +264,7 @@ export function activate(context: ExtensionContext) {
       const behavior = workspace.getConfiguration("firebird").get<string>("newEditorConnectionBehavior", "transferActive");
       if (behavior === "none") {
         Global.setEditorConnection(uri, null); // explicitly no connection
+        Global.refreshStatusBarForActiveEditor();
       } else if (behavior === "defaultConnection") {
         const defaultId = workspace.getConfiguration("firebird").get<string>("defaultConnectionId", "");
         if (defaultId) {
@@ -252,12 +273,31 @@ export function activate(context: ExtensionContext) {
           }).catch(() => { /* ignore */ });
         }
       } else {
-        // "transferActive": inherit whatever the global active connection is (no explicit binding
-        // needed — activeConnection getter falls through to _globalActiveConnection already).
+        // "transferActive": snapshot the current global active connection onto this editor so
+        // picking a different database in *another* tab later does not silently redirect this one,
+        // and so saving an untitled buffer carries an explicit binding across to its file: URI.
+        const inherited = Global.globalActiveConnection;
+        if (inherited) {
+          Global.setEditorConnection(uri, inherited);
+        }
+      }
+    }),
+    workspace.onDidSaveTextDocument(doc => {
+      const visibleUris = new Set(
+        (window.visibleTextEditors ?? []).map(ed => ed.document.uri.toString())
+      );
+      if (Global.adoptSavedUntitledConnection(doc, {
+        openDocuments: workspace.textDocuments,
+        visibleUris,
+        onAdopt: (fromUri, toUri) => {
+          void queryHistoryProvider.retargetDocument(fromUri, toUri);
+        },
+      })) {
+        Global.refreshStatusBarForActiveEditor();
       }
     }),
     workspace.onDidCloseTextDocument(doc => {
-      Global.removeEditorConnection(doc.uri.toString());
+      Global.handleCloseTextDocument(doc);
     })
   );
 
@@ -291,6 +331,15 @@ export function activate(context: ExtensionContext) {
   }
   const firebirdMockData = new MockData(context.extensionPath);
   const firebirdQueryResults = new QueryResultsView(context.extensionPath);
+  /* NULL highlighting is pure styling, so a change is pushed to the open results instead of
+     waiting for the next run. send() is a no-op when no results webview exists. */
+  context.subscriptions.push(
+    workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration("firebird.resultsGrid.highlightNullValues")) {
+        firebirdQueryResults.send({ command: "gridOptions", data: { highlightNullValues: getOptions().highlightNullValues } });
+      }
+    })
+  );
   const firebirdSchemaDesigner = new SchemaDesigner(context.extensionPath);
   const firebirdQueryPlanView = new QueryPlanView(context.extensionPath);
   const firebirdProfilerView = new ProfilerView(context.extensionPath);
@@ -319,6 +368,10 @@ export function activate(context: ExtensionContext) {
   Driver.setHistoryLogger(entry => {
     queryHistoryProvider.add(entry).catch(err => logger.error(err));
   });
+  const timelineRegistration = registerQueryTimelineIfSupported(queryHistoryProvider);
+  if (timelineRegistration) {
+    context.subscriptions.push(timelineRegistration);
+  }
 
   /* Copilot Chat participant (@firebird) – only when the Chat API is available */
   if (typeof vscode.chat !== 'undefined') {
@@ -348,7 +401,8 @@ export function activate(context: ExtensionContext) {
      the same source row editing's own applyChanges() already implicitly resolves its connection
      from (via Driver.runQuery() with no explicit connectionOptions). */
   firebirdQueryResults.on("viewTableDiagram", (data: ViewTableDiagramRequest) => {
-    if (!Global.activeConnection) {
+    const connection = data.connection ?? Global.activeConnection;
+    if (!connection) {
       logger.showError("No Firebird database selected!", ["Cancel", "Set Active Database"]).then(selected => {
         if (selected === "Set Active Database") {
           commands.executeCommand("firebird.chooseActive");
@@ -356,7 +410,7 @@ export function activate(context: ExtensionContext) {
       });
       return;
     }
-    firebirdSchemaDesigner.openForAlterTable(Global.activeConnection, data.tableName);
+    firebirdSchemaDesigner.openForAlterTable(connection, data.tableName);
   });
 
   /* SQL Notebooks (.fbnb) — serializer + execution controller */
@@ -637,12 +691,17 @@ export function activate(context: ExtensionContext) {
       });
       if (!picked) { return; }
 
-      Global.activeConnection = details;
+      // Open the new untitled editor *before* setting activeConnection so the binding lands on the
+      // new document rather than overwriting whichever editor had focus beforehand.
       // Seeds the statement rather than configuring the connection: the search path is session
       // state, and this extension's queries run over a pooled connection whose session the user
       // does not control. Putting it in the document means what runs is what you can see — and it
       // travels with the file if it is saved or shared.
-      await Driver.createSQLTextDocument(`${setSearchPathQuery(picked)}\n\n`);
+      const editor = await Driver.createSQLTextDocument(`${setSearchPathQuery(picked)}\n\n`);
+      if (editor?.document) {
+        Global.setEditorConnection(editor.document.uri.toString(), details);
+      }
+      Global.activeConnection = details;
     })
   );
 
@@ -1011,7 +1070,11 @@ export function activate(context: ExtensionContext) {
       : (sql ? `Query: ${truncateSql(sql, 40)}` : "Executing Firebird query");
     const taskHandle = taskTracker.start(taskTitle);
 
-    Driver.runBatch(sql)
+    // Captured once, so the connection the batch runs on and the one its results are labelled
+    // with (and later page, plan and apply edits against) cannot differ, even if the user
+    // switches editors while a long statement runs.
+    const runConnection = Global.activeConnection;
+    Driver.runBatch(sql, runConnection, undefined, source?.document.uri.toString())
       .then(rawResults => {
         taskHandle.complete();
         // Driver.runBatch() already logged each statement to session history
@@ -1033,7 +1096,7 @@ export function activate(context: ExtensionContext) {
           commands.executeCommand("firebird.explorer.refresh");
           firebirdQueryResults.triggerCompletionSound(false);
         } else {
-          firebirdQueryResults.displayBatch(batchResults, config.recordsPerPage, source !== undefined);
+          firebirdQueryResults.displayBatch(batchResults, config.recordsPerPage, source !== undefined, runConnection);
         }
       })
       .catch(error => {
@@ -1251,10 +1314,11 @@ export function activate(context: ExtensionContext) {
       const taskTitle = `Query: ${truncateSql(positionalSql, 40)}`;
       const taskHandle = taskTracker.start(taskTitle);
 
-      Driver.runQuery(positionalSql, Global.activeConnection, params)
+      const paramConnection = Global.activeConnection;
+      Driver.runQuery(positionalSql, paramConnection, params, undefined, editor.document.uri.toString())
         .then(result => {
           taskHandle.complete();
-          firebirdQueryResults.display(result, config.recordsPerPage);
+          firebirdQueryResults.display(result, config.recordsPerPage, undefined, { connection: paramConnection });
         })
         .catch((err: any) => {
           logger.error(err?.message ?? err);
@@ -1311,6 +1375,7 @@ export function activate(context: ExtensionContext) {
         firebirdQueryResults.display(result, config.recordsPerPage, tableNode.getTableName(), {
           sql: tableNode.getSelectAllSql(),
           probedForMore: true,
+          connection: tableNode.getDbDetails(),
         });
       });
     })
@@ -1323,6 +1388,7 @@ export function activate(context: ExtensionContext) {
         firebirdQueryResults.displayEditable(result, config.recordsPerPage, tableNode.getTableName(), {
           sql: tableNode.getSelectAllSql(),
           probedForMore: true,
+          connection: tableNode.getDbDetails(),
         });
       });
     })
@@ -1332,8 +1398,12 @@ export function activate(context: ExtensionContext) {
   context.subscriptions.push(
     commands.registerCommand("firebird.table.newQuery", async (tableNode: NodeTable) => {
       if (tableNode) {
-        Global.activeConnection = tableNode.getDbDetails();
-        await Driver.createSQLTextDocument(`SELECT * FROM ${tableNode.getTableName()};\n`);
+        const details = tableNode.getDbDetails();
+        const editor = await Driver.createSQLTextDocument(`SELECT * FROM ${tableNode.getTableName()};\n`);
+        if (editor?.document) {
+          Global.setEditorConnection(editor.document.uri.toString(), details);
+        }
+        Global.activeConnection = details;
       }
     })
   );
@@ -1366,6 +1436,7 @@ export function activate(context: ExtensionContext) {
       fieldNode.selectAllSingleFieldRecords().then(result => {
         firebirdQueryResults.display(result, config.recordsPerPage, fieldNode.getTableName(), {
           sql: fieldNode.getSelectAllSql(),
+          connection: fieldNode.getDbDetails(),
         });
       });
     })
@@ -1378,6 +1449,7 @@ export function activate(context: ExtensionContext) {
         firebirdQueryResults.display(result, config.recordsPerPage, viewNode.getViewName(), {
           sql: viewNode.getSelectAllSql(),
           probedForMore: true,
+          connection: viewNode.getDbDetails(),
         });
       });
     })
@@ -1387,8 +1459,12 @@ export function activate(context: ExtensionContext) {
   context.subscriptions.push(
     commands.registerCommand("firebird.view.newQuery", async (viewNode: NodeView) => {
       if (viewNode) {
-        Global.activeConnection = viewNode.getDbDetails();
-        await Driver.createSQLTextDocument(`SELECT * FROM ${viewNode.getViewName()};\n`);
+        const details = viewNode.getDbDetails();
+        const editor = await Driver.createSQLTextDocument(`SELECT * FROM ${viewNode.getViewName()};\n`);
+        if (editor?.document) {
+          Global.setEditorConnection(editor.document.uri.toString(), details);
+        }
+        Global.activeConnection = details;
       }
     })
   );
@@ -1398,8 +1474,13 @@ export function activate(context: ExtensionContext) {
     commands.registerCommand("firebird.schema.newQuery", async (schemaNode: NodeSchema) => {
       if (schemaNode) {
         const details = schemaNode.getDbDetails();
-        if (details) { Global.activeConnection = details; }
-        await Driver.createSQLTextDocument(`-- Schema: ${schemaNode.getSchemaName()}\nSET PATH ${schemaNode.getSchemaName()};\n\n`);
+        const editor = await Driver.createSQLTextDocument(`-- Schema: ${schemaNode.getSchemaName()}\nSET PATH ${schemaNode.getSchemaName()};\n\n`);
+        if (details) {
+          if (editor?.document) {
+            Global.setEditorConnection(editor.document.uri.toString(), details);
+          }
+          Global.activeConnection = details;
+        }
       }
     })
   );
@@ -2822,7 +2903,8 @@ export function activate(context: ExtensionContext) {
         }
       }
 
-      Driver.runBatch(item.entry.sql, connectionOptions)
+      const historyConnection = connectionOptions ?? Global.activeConnection;
+      Driver.runBatch(item.entry.sql, historyConnection)
         .then(batchResults => {
           // Driver.runBatch() already logged each statement to session history.
           const allMessages = batchResults.every(r => !r.rows && !r.error);
@@ -2831,7 +2913,7 @@ export function activate(context: ExtensionContext) {
             commands.executeCommand("firebird.explorer.refresh");
             firebirdQueryResults.triggerCompletionSound(false);
           } else {
-            firebirdQueryResults.displayBatch(batchResults, config.recordsPerPage);
+            firebirdQueryResults.displayBatch(batchResults, config.recordsPerPage, false, historyConnection);
           }
         })
         .catch(err => {

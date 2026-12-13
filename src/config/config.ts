@@ -38,6 +38,7 @@ export function getOptions() {
     resultsFontSize: _resultsFontSize(),
     resultsFontFamily: _resultsFontFamily(),
     freezeFirstColumnByDefault: _freezeFirstColumnByDefault(),
+    highlightNullValues: _highlightNullValues(),
     showBatchMessages: _showBatchMessages(),
     quickQueries: _quickQueries(),
     showQueryExecutionStatus: _showQueryExecutionStatus(),
@@ -380,6 +381,11 @@ function _resultsFontFamily(): string {
 function _freezeFirstColumnByDefault(): boolean {
   const conf: any = getConfig().get("resultsGrid.freezeFirstColumnByDefault");
   return typeof conf === "boolean" ? conf : properties["firebird.resultsGrid.freezeFirstColumnByDefault"]["default"];
+}
+
+function _highlightNullValues(): boolean {
+  const conf: any = getConfig().get("resultsGrid.highlightNullValues");
+  return typeof conf === "boolean" ? conf : properties["firebird.resultsGrid.highlightNullValues"]["default"];
 }
 
 function _showBatchMessages(): boolean {

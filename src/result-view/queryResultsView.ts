@@ -97,6 +97,24 @@ export class QueryResultsView extends EventEmitter implements Disposable, Webvie
     this.htmlCache = {};
   }
 
+  /** The bottom-Panel host's description, kept so a view resolved later still gets it. */
+  private hostDescription = "";
+
+  /**
+   * Retitles whichever host is showing, and the one created next. Editor panels show `title` on
+   * their tab. A `WebviewView`'s title is its contributed name, so it shows `description` beside it.
+   */
+  protected setHostTitle(title: string, description = ""): void {
+    this.title = title;
+    this.hostDescription = description;
+    if (this.panel) {
+      this.panel.title = title;
+    }
+    if (this.view) {
+      this.view.description = description || undefined;
+    }
+  }
+
   /**
    * Where this webview wants to render. The base answers "editor" — the behaviour every one of
    * these panels has always had, and the only one the Schema Designer, plan view and profiler
@@ -154,6 +172,9 @@ export class QueryResultsView extends EventEmitter implements Disposable, Webvie
   resolveWebviewView(view: WebviewView): void {
     this.view = view;
     view.webview.options = { enableScripts: true };
+    if (this.hostDescription) {
+      view.description = this.hostDescription;
+    }
 
     const subscriptions: Disposable[] = [
       view.webview.onDidReceiveMessage((message: Message) => {

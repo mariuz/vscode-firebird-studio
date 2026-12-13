@@ -375,7 +375,7 @@ export class NodeDatabase implements FirebirdTree {
 
     const group = await window.showInputBox({
       title: "Set Connection Group",
-      prompt: "Group/folder name to organize this connection under (leave empty to ungroup — falls back to grouping by host)",
+      prompt: "Group/folder name to organize this connection under (use '/' for nested folders, e.g. Clients/Acme/Prod; leave empty to ungroup)",
       value: this.dbDetails.group ?? "",
     });
     if (group === undefined) { return; }

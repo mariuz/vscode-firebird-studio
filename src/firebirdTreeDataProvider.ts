@@ -8,6 +8,7 @@ import { Global } from "./shared/global";
 import { CredentialStore } from "./shared/credential-store";
 import { Driver } from "./shared/driver";
 import { loadWorkspaceConnections } from "./shared/workspace-config";
+import { buildConnectionGroupTree, ConnectionGroupNode } from "./shared/connection-groups";
 import { logger } from "./logger/logger";
 import { quoteIdentifierIfNeeded } from "./shared/identifier-quoting";
 
@@ -131,12 +132,11 @@ export class FirebirdTreeDataProvider implements TreeDataProvider<FirebirdTree>,
     const workspaceConnections = await loadWorkspaceConnections();
     workspaceConnections.forEach(conn => { connections[conn.id] = conn; });
 
-    const nodeHosts = [];
+    const nodeHosts: NodeHost[] = [];
     if (Object.keys(connections).length > 0) {
-      const groupedConnections = this.groupedArray(connections);
-
-      for (const key in groupedConnections) {
-        nodeHosts.push(new NodeHost(key, groupedConnections[key]));
+      const groupTree = buildConnectionGroupTree(connections);
+      for (const node of groupTree) {
+        nodeHosts.push(this.toNodeHost(node));
       }
     }
     Global.initStatusBarItems();
@@ -144,19 +144,9 @@ export class FirebirdTreeDataProvider implements TreeDataProvider<FirebirdTree>,
     return nodeHosts;
   }
 
-  private groupedArray(connections: { [key: string]: ConnectionOptions }): { [host: string]: ConnectionOptions[] } {
-    return Object.keys(connections)
-      .map(id => {
-        connections[id].id = id;
-        return connections[id];
-      })
-      .reduce<{ [host: string]: ConnectionOptions[] }>((h, a) => {
-        // An explicit group name (set via "Set Connection Group...") takes precedence over the
-        // default host-based grouping, letting connections be organized by environment
-        // ("Production", "Staging"...) instead of by where they happen to be hosted.
-        const groupKey = a.group || (a.embedded ? "(embedded)" : a.host);
-        return Object.assign(h, { [groupKey]: (h[groupKey] || []).concat(a) });
-      }, {});
+  private toNodeHost(node: ConnectionGroupNode): NodeHost {
+    const children = node.subgroups.map(sub => this.toNodeHost(sub));
+    return new NodeHost(node.label, node.connections, children, node.fullPath, node.isExplicitGroup);
   }
 
   public refresh(element?: FirebirdTree): void {

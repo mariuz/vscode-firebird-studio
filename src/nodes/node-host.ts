@@ -8,15 +8,24 @@ import { CredentialStore } from "../shared/credential-store";
 import { logger } from "../logger/logger";
 
 export class NodeHost implements FirebirdTree {
-  constructor(private readonly host: string, private readonly dbList: Array<any>) {}
+  constructor(
+    private readonly host: string,
+    private readonly dbList: Array<any>,
+    private readonly subgroups: NodeHost[] = [],
+    private readonly fullPath?: string,
+    private readonly isExplicitGroup = false
+  ) {}
 
   public getTreeItem(context: ExtensionContext): TreeItem {
-    const isEmbedded = this.host === "(embedded)";
+    const isEmbedded = !this.isExplicitGroup && this.host === "(embedded)";
+    const tooltipPrefix = this.isExplicitGroup ? "[GROUP]" : "[HOST]";
     return {
       label: isEmbedded ? "Embedded" : this.host,
       collapsibleState: TreeItemCollapsibleState.Collapsed,
       contextValue: "host",
-      tooltip: isEmbedded ? "[EMBEDDED] Local Firebird databases" : `[HOST] ${this.host}`,
+      tooltip: isEmbedded
+        ? "[EMBEDDED] Local Firebird databases"
+        : `${tooltipPrefix} ${this.fullPath ?? this.host}`,
       iconPath: {
         dark: Uri.file(join(context.extensionPath, "resources", "icons", "dark", isEmbedded ? "db-dark.svg" : "host-dark.svg")),
         light: Uri.file(join(context.extensionPath, "resources", "icons", "light", isEmbedded ? "db-light.svg" : "host-light.svg"))
@@ -25,16 +34,23 @@ export class NodeHost implements FirebirdTree {
   }
 
   public async getChildren(): Promise<FirebirdTree[]> {
-    return this.dbList.map<NodeDatabase>(db => {
-      return new NodeDatabase(db);
-    });
+    const dbNodes = this.dbList.map<NodeDatabase>(db => new NodeDatabase(db));
+    return [...this.subgroups, ...dbNodes];
   }
 
-  /* remove all databases on selected host and refresh explorer view */
+  private collectAllDatabases(): Array<any> {
+    const all = [...this.dbList];
+    for (const sub of this.subgroups) {
+      all.push(...sub.collectAllDatabases());
+    }
+    return all;
+  }
+
+  /* remove all databases on selected host/group (including nested subgroups) and refresh explorer view */
   public async removeHost(context: ExtensionContext, firebirdTreeDataProvider: FirebirdTreeDataProvider) {
     logger.info("Remove server start...");
     const connections = context.globalState.get<{ [key: string]: ConnectionOptions }>(Constants.ConectionsKey) || {};
-    for (const db of this.dbList) {
+    for (const db of this.collectAllDatabases()) {
       if (Object.keys(connections).indexOf(db.id) > -1) {
         delete connections[db.id];
         await CredentialStore.deletePassword(db.id);

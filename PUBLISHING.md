@@ -46,8 +46,16 @@ The repository contains an automated release workflow in [`.github/workflows/rel
    * **Publisher Name / Display Name**: `Adrian Marius Popa`.
 4. Accept the terms and click **Create**.
 
-#### B. Generate an Azure DevOps Personal Access Token (PAT)
-The `@vscode/vsce` CLI publishes using a Personal Access Token managed in Azure DevOps:
+#### B. Option 1 (Recommended): OIDC Trusted Publishing from GitHub Actions
+Starting with VS Code 1.144 and `@vscode/vsce` 4.x (`vsce publish --oidc`), GitHub Actions can publish directly to the Visual Studio Marketplace using short-lived OpenID Connect (OIDC) tokens — no expiring Azure DevOps PAT secret required:
+
+1. In the [Visual Studio Marketplace Management Portal](https://marketplace.visualstudio.com/manage/publishers/AdrianMariusPopa), configure **Trusted Publishing** for publisher `AdrianMariusPopa` pointing to GitHub repository `mariuz/vscode-firebird-studio` and workflow `.github/workflows/release.yml`.
+2. In GitHub (`Settings` &rarr; `Secrets and variables` &rarr; `Actions` &rarr; **Variables** tab), create a repository variable:
+   * **Name**: `VSCE_TRUSTED_PUBLISHING`
+   * **Value**: `true`
+
+#### C. Option 2 (Fallback / Manual CLI): Generate an Azure DevOps Personal Access Token (PAT)
+For manual CLI publishing (or as a fallback when OIDC Trusted Publishing is not enabled), `@vscode/vsce` authenticates using a Personal Access Token managed in Azure DevOps:
 
 1. Sign in to [Azure DevOps](https://dev.azure.com/).
 2. Create an organization if needed (e.g. `https://dev.azure.com/<your-org>`).
@@ -91,15 +99,13 @@ npx ovsx create-namespace AdrianMariusPopa -p <YOUR_OVSX_TOKEN>
 
 ## Configuring CI/CD Secrets in GitHub
 
-To enable automated publishing via [`.github/workflows/release.yml`](.github/workflows/release.yml), add the tokens as repository secrets:
+To enable automated publishing via [`.github/workflows/release.yml`](.github/workflows/release.yml), configure credentials in your repository settings:
 
-1. Navigate to your repository on GitHub:
-   `https://github.com/mariuz/vscode-firebird-studio/settings/secrets/actions`
-2. Click **New repository secret**:
-   * **Secret 1**:
-     * Name: `VSCE_PAT`
-     * Value: `<Your Azure DevOps Personal Access Token>`
-   * **Secret 2**:
+1. **Visual Studio Marketplace (choose one)**:
+   * **Recommended — OIDC Trusted Publishing**: Go to `https://github.com/mariuz/vscode-firebird-studio/settings/variables/actions` (**Variables** tab) and add `VSCE_TRUSTED_PUBLISHING` = `true` after registering this repository as a Trusted Publisher on the Marketplace portal.
+   * **Fallback — PAT Secret**: Go to `https://github.com/mariuz/vscode-firebird-studio/settings/secrets/actions` (**Secrets** tab) and add `VSCE_PAT` = `<Your Azure DevOps Personal Access Token>`.
+2. **Open VSX Registry**:
+   * Under `https://github.com/mariuz/vscode-firebird-studio/settings/secrets/actions`, click **New repository secret**:
      * Name: `OVSX_TOKEN`
      * Value: `<Your Open VSX Personal Access Token>`
 

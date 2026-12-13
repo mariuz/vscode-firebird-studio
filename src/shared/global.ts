@@ -7,10 +7,31 @@ import { logger } from "../logger/logger";
 import { getDatabaseFileName } from "./utils";
 import { themeColorIdFor } from "./connection-color";
 import { isConnectionLostError, isConnectionUnreachable, markConnectionUnreachable, markConnectionReachable } from "./connection-health";
+import { isAgentManagedWorkspace } from "./agent-workspace";
+
+export interface DocumentLike {
+  uri: { scheme?: string; toString(): string };
+  getText?: () => string;
+}
 
 export class Global {
   private static _globalActiveConnection: ConnectionOptions | undefined;
   private static editorConnections = new Map<string, ConnectionOptions | null>();
+  /**
+   * Recently closed `untitled:` documents that carried a per-editor connection binding.
+   * VS Code offers no rename event when an untitled buffer is saved to disk — it closes the
+   * `untitled:` document and opens a `file:` document with the same text — so we retain the
+   * binding briefly so the newly opened `file:` document can adopt it instead of silently
+   * falling back to whichever database was picked last in another tab.
+   */
+  public static readonly UNTITLED_SAVE_WINDOW_MS = 5000;
+  private static lastActiveUri: string | undefined;
+  private static recentlyClosedUntitled: Array<{
+    uri: string;
+    text: string;
+    connection: ConnectionOptions | null;
+    closedAt: number;
+  }> = [];
   private static firebirdStatusBarItem: StatusBarItem;
   public static context: ExtensionContext;
 
@@ -42,12 +63,123 @@ export class Global {
     return this.editorConnections.has(uri);
   }
 
+  public static getEditorConnection(uri: string): ConnectionOptions | null | undefined {
+    return this.editorConnections.get(uri);
+  }
+
   public static setEditorConnection(uri: string, conn: ConnectionOptions | null): void {
     this.editorConnections.set(uri, conn);
   }
 
   public static removeEditorConnection(uri: string): void {
     this.editorConnections.delete(uri);
+  }
+
+  public static get globalActiveConnection(): ConnectionOptions | undefined {
+    return this._globalActiveConnection;
+  }
+
+  /**
+   * Drops a closing document's per-editor binding, stashing it briefly when the document was an
+   * `untitled:` buffer so a concurrent Save As (`untitled:` -> `file:`) can carry it across.
+   */
+  public static handleCloseTextDocument(doc: DocumentLike, now = Date.now()): void {
+    const uri = doc.uri.toString();
+    const isUntitled = doc.uri.scheme === "untitled" || uri.startsWith("untitled:");
+    if (isUntitled && this.editorConnections.has(uri)) {
+      this.recentlyClosedUntitled = this.recentlyClosedUntitled.filter(
+        e => now - e.closedAt <= this.UNTITLED_SAVE_WINDOW_MS
+      );
+      this.recentlyClosedUntitled.push({
+        uri,
+        text: typeof doc.getText === "function" ? doc.getText() : "",
+        connection: this.editorConnections.get(uri) ?? null,
+        closedAt: now,
+      });
+    }
+    this.editorConnections.delete(uri);
+  }
+
+  /**
+   * Records which document URI currently holds editor focus, returning the previous URI so
+   * {@link adoptSavedUntitledConnection} can detect an `untitled:` -> `file:` tab replacement
+   * even when `onDidChangeActiveTextEditor` fires before `onDidCloseTextDocument`.
+   */
+  public static trackActiveUri(uri: string | undefined): string | undefined {
+    const prev = this.lastActiveUri;
+    this.lastActiveUri = uri;
+    return prev;
+  }
+
+  /**
+   * If `doc` is a newly saved `file:` document without its own binding yet, checks whether it
+   * replaced a bound `untitled:` buffer with identical text (handling both event orderings:
+   * `onDidCloseTextDocument` before `onDidChangeActiveTextEditor`/`onDidSaveTextDocument`, and
+   * editor-input replacement before the untitled model is disposed).
+   */
+  public static adoptSavedUntitledConnection(
+    doc: DocumentLike | undefined,
+    options?: {
+      prevActiveUri?: string;
+      openDocuments?: ReadonlyArray<DocumentLike>;
+      visibleUris?: ReadonlySet<string>;
+      now?: number;
+      onAdopt?: (fromUri: string, toUri: string) => void;
+    }
+  ): boolean {
+    if (!doc) {
+      return false;
+    }
+    const uri = doc.uri.toString();
+    const isFile = doc.uri.scheme === "file" || uri.startsWith("file:");
+    if (!isFile || this.editorConnections.has(uri)) {
+      return false;
+    }
+
+    const now = options?.now ?? Date.now();
+    this.recentlyClosedUntitled = this.recentlyClosedUntitled.filter(
+      e => now - e.closedAt <= this.UNTITLED_SAVE_WINDOW_MS
+    );
+    const text = typeof doc.getText === "function" ? doc.getText() : "";
+
+    // Order 1: onDidCloseTextDocument(untitled) already fired.
+    for (let i = this.recentlyClosedUntitled.length - 1; i >= 0; i--) {
+      if (this.recentlyClosedUntitled[i].text === text) {
+        const [entry] = this.recentlyClosedUntitled.splice(i, 1);
+        this.editorConnections.set(uri, entry.connection);
+        options?.onAdopt?.(entry.uri, uri);
+        return true;
+      }
+    }
+
+    // Order 2: editor switched to file: before the untitled TextDocument model finished closing.
+    // Match an untitled binding that is no longer visible in any editor pane and has the same text.
+    const candidates: string[] = [];
+    if (options?.prevActiveUri?.startsWith("untitled:") && this.editorConnections.has(options.prevActiveUri)) {
+      candidates.push(options.prevActiveUri);
+    }
+    if (options?.visibleUris) {
+      for (const key of this.editorConnections.keys()) {
+        if (key.startsWith("untitled:") && key !== options.prevActiveUri) {
+          candidates.push(key);
+        }
+      }
+    }
+    for (const untitledUri of candidates) {
+      if (options?.visibleUris?.has(untitledUri)) {
+        continue;
+      }
+      const openDoc = options?.openDocuments?.find(d => d.uri.toString() === untitledUri);
+      if (openDoc && (typeof openDoc.getText === "function" ? openDoc.getText() : "") === text) {
+        const conn = this.editorConnections.get(untitledUri) ?? null;
+        this.editorConnections.delete(untitledUri);
+        this.editorConnections.set(uri, conn);
+        options?.onAdopt?.(untitledUri, uri);
+        return true;
+      }
+    }
+
+    return false;
   }
 
   static get activeConnection(): ConnectionOptions | undefined {
@@ -75,7 +207,12 @@ export class Global {
     const isNew = !this._globalActiveConnection || this._globalActiveConnection.id !== newActiveConnection?.id;
     if (isNew && newActiveConnection) {
       this._globalActiveConnection = newActiveConnection;
-      logger.showInfo(this.getActiveDbNotifText(newActiveConnection));
+      const notifText = this.getActiveDbNotifText(newActiveConnection);
+      if (isAgentManagedWorkspace()) {
+        logger.info(notifText);
+      } else {
+        logger.showInfo(notifText);
+      }
       if (newActiveConnection.id) {
         void this.addToRecent(newActiveConnection.id);
       }

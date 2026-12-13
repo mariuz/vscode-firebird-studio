@@ -997,3 +997,28 @@ body.vscode-high-contrast table.dataTable thead .sorting {
   background: var(--vscode-menu-separatorBackground, #454545);
   margin: 4px 0;
 }
+
+/* SQL NULL highlighting (firebird.resultsGrid.highlightNullValues). Every NULL cell carries the
+   .fb-null span whether or not the setting is on; the body class decides whether it is styled, so
+   toggling the setting restyles open results without re-rendering them. Theme variables only, so
+   the marker reads correctly in light, dark and high-contrast themes. */
+.fb-highlight-nulls .fb-null {
+  font-style: italic;
+  color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+  background-color: var(--vscode-editorInlayHint-background, rgba(128, 128, 128, 0.15));
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+/* Visually hidden live region for screen-reader announcements (#fb-sr-status). */
+.fb-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

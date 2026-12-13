@@ -574,4 +574,93 @@ suite('result-view app.js – pure helpers (via __test__ hook)', function () {
       assert.strictEqual(hooks.pagingOrderWarning(true), '');
     });
   });
+
+  suite('renderCell() / gridColumns() — cell values are text, not markup', function () {
+    test('markup in a value is escaped for display', function () {
+      assert.strictEqual(hooks.renderCell('<b>x</b>', 'display'), '&lt;b&gt;x&lt;/b&gt;');
+    });
+
+    test('a script-bearing value cannot become an element', function () {
+      const out = hooks.renderCell('<img src=x onerror="alert(1)">', 'display');
+      assert.ok(!out.includes('<'), `rendered HTML still contains a tag opener: ${out}`);
+      assert.strictEqual(out, '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
+    });
+
+    test('an ampersand is escaped, so an entity in data is shown literally', function () {
+      assert.strictEqual(hooks.renderCell('AT&amp;T', 'display'), 'AT&amp;amp;T');
+    });
+
+    test('SQL NULL renders as a marked span with the same visible text as before', function () {
+      assert.strictEqual(hooks.renderCell(hooks.NULL_SENTINEL, 'display'), '<span class="fb-null">&lt;null&gt;</span>');
+    });
+
+    test('the text "<null>" in a VARCHAR is not mistaken for NULL', function () {
+      const out = hooks.renderCell('<null>', 'display');
+      assert.strictEqual(out, '&lt;null&gt;');
+      assert.ok(!out.includes('fb-null'));
+    });
+
+    test('non-display renderings (sort, filter, type) get the raw value back', function () {
+      for (const type of ['sort', 'filter', 'type', undefined]) {
+        assert.strictEqual(hooks.renderCell('<b>x</b>', type), '<b>x</b>');
+        assert.strictEqual(hooks.renderCell(hooks.NULL_SENTINEL, type), hooks.NULL_SENTINEL);
+      }
+    });
+
+    test('numbers and empty strings render unchanged', function () {
+      assert.strictEqual(hooks.renderCell(42, 'display'), '42');
+      assert.strictEqual(hooks.renderCell('', 'display'), '');
+      assert.strictEqual(hooks.renderCell(null, 'display'), '');
+    });
+
+    test('column titles are escaped, and every column gets the renderer', function () {
+      const cols = hooks.gridColumns([{ title: 'ID' }, { title: '<img src=x onerror=alert(1)>' }]);
+      assert.strictEqual(cols[0].title, 'ID');
+      assert.strictEqual(cols[1].title, '&lt;img src=x onerror=alert(1)&gt;');
+      assert.ok(cols.every((c: any) => c.render === hooks.renderCell));
+    });
+
+    test("the webview's NULL sentinel matches the one row-edit.ts parses", function () {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { NULL_SENTINEL } = require('../shared/row-edit');
+      assert.strictEqual(hooks.NULL_SENTINEL, NULL_SENTINEL);
+    });
+  });
+
+  suite('screen-reader announcements (aria-live)', function () {
+    test('describeResultsAnnouncement() handles zero, singular, plural, and truncated results', function () {
+      assert.strictEqual(hooks.describeResultsAnnouncement(0), 'Query results loaded: 0 rows.');
+      assert.strictEqual(hooks.describeResultsAnnouncement(1), 'Query results loaded: 1 row.');
+      assert.strictEqual(hooks.describeResultsAnnouncement(24), 'Query results loaded: 24 rows.');
+      assert.strictEqual(
+        hooks.describeResultsAnnouncement(100, 5000),
+        'Query results loaded: 100 rows. Showing first 100 of 5000 rows.'
+      );
+    });
+
+    test('describeBatchAnnouncement() summarizes single statements, failures, and multi-statement batches', function () {
+      assert.strictEqual(hooks.describeBatchAnnouncement([]), 'Batch completed: 0 statements.');
+      assert.strictEqual(
+        hooks.describeBatchAnnouncement([{ error: 'Token unknown' }]),
+        'Query failed: Token unknown'
+      );
+      assert.strictEqual(
+        hooks.describeBatchAnnouncement([{ tableBody: [['1'], ['2']] }]),
+        'Query results loaded: 2 rows.'
+      );
+      const multi = hooks.describeBatchAnnouncement([
+        { tableBody: [['1']], durationMs: 4 },
+        { error: 'boom', durationMs: 2 },
+      ]);
+      assert.ok(multi.startsWith('Batch completed:'), multi);
+      assert.ok(multi.includes('1 failed'), multi);
+    });
+
+    test('describeChartAnnouncement() names chart type, axes, and row count', function () {
+      assert.strictEqual(
+        hooks.describeChartAnnouncement('bar', 'DEPT', 'SALARY', 15),
+        'Chart updated: bar chart of SALARY by DEPT (15 rows).'
+      );
+    });
+  });
 });

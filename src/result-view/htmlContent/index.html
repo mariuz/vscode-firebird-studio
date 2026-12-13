@@ -18,6 +18,9 @@
     <!-- Tab bar (shown for batch results) -->
     <div id="tab-bar" style="display:none;"></div>
 
+    <!-- Visually hidden ARIA live region so screen readers announce result loads, page/filter changes, selection stats, and chart updates -->
+    <div id="fb-sr-status" class="fb-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
     <div id="content">
       <!-- Single-result view (legacy) -->
       <div id="single-result">

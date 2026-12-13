@@ -21,6 +21,10 @@ export class NodeField implements FirebirdTree {
     return this.table.trim();
   }
 
+  public getDbDetails(): ConnectionOptions {
+    return this.dbDetails;
+  }
+
   public getDragIdentifier(): string {
     return this.field.FIELD_NAME.trim();
   }
