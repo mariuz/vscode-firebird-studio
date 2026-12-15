@@ -15,7 +15,14 @@ import {connectionSearchPath} from './schema-support';
 import {SshTunnelClient} from './ssh-tunnel';
 import {getOptions} from '../config';
 import {QueryExecutionManager, parseLiveStatementRow, LiveStatementStats} from './query-execution-status';
-import {currentAttachmentIdQuery, liveStatementProgressQuery} from './queries';
+import {currentAttachmentIdQuery, liveStatementProgressQuery, getProcedureBodyQuery, getTriggerBodyQuery} from './queries';
+import {
+  ScriptProfileReport,
+  buildScriptProfileReport,
+  profilerStatementsQuery,
+  profilerRequestsQuery,
+  profilerPsqlStatsQuery,
+} from './psql-profiler';
 import {
   ActualPlanNode, buildActualPlanTree, parseEngineMajorVersion, isProfilerSupported, profilerSchemaPrefix,
   startProfilerSessionQuery, flushProfilerQuery, finishProfilerSessionQuery, profiledStatementIdQuery,
@@ -887,6 +894,129 @@ export class Driver {
       }
     } finally {
       this.client.detach(connection);
+    }
+  }
+
+  /**
+   * Executes one or more SQL/PSQL statements inside a dedicated Firebird 5.0+ `RDB$PROFILER`
+   * session (`docs/roadmap/psql-profiler.md`), harvesting per-statement/routine timings from
+   * `PLG$PROF_STATEMENTS` + `PLG$PROF_REQUESTS` and per-line PSQL timings from `PLG$PROF_PSQL_STATS`,
+   * correlated against `RDB$PROCEDURE_SOURCE` / `RDB$TRIGGER_SOURCE`, then cascading cleanup via
+   * `DELETE FROM PLG$PROF_SESSIONS`.
+   */
+  public static async profileScript(
+    sql?: string,
+    connectionOptions?: ConnectionOptions
+  ): Promise<{
+    report: ScriptProfileReport;
+    routineSources: Record<string, string>;
+    connectionOptions: ConnectionOptions;
+  }> {
+    const resolved = await this.resolveSqlAndConnection(sql, connectionOptions);
+    const statements = splitStatementsWithOffsets(resolved.sql);
+    if (statements.length === 0) {
+      throw { notify: false, empty: true, sql: resolved.sql, message: describeEmptyBatch(resolved.sql) };
+    }
+
+    const connection = await this.client.createConnection(resolved.connectionOptions);
+    try {
+      const versionRows: any[] = await this.client.queryPromise(
+        connection,
+        `SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') AS V FROM RDB$DATABASE;`
+      );
+      const majorVersion = parseEngineMajorVersion(String(versionRows[0]?.V ?? ""));
+      if (!isProfilerSupported(majorVersion)) {
+        throw new Error(
+          "SQL/PSQL Script Profiler requires Firebird 5.0 or newer — the RDB$PROFILER package is not available on this server."
+        );
+      }
+      const schemaPrefix = profilerSchemaPrefix(majorVersion);
+
+      const sessionRows: any[] = await this.client.queryPromise(
+        connection,
+        startProfilerSessionQuery(`Firebird Studio Script Profiler - ${new Date().toISOString()}`)
+      );
+      const profileId = Number(sessionRows[0]?.PROFILE_ID);
+      if (!Number.isInteger(profileId)) {
+        throw new Error("Could not start an RDB$PROFILER session.");
+      }
+
+      try {
+        const txOptions = buildTransactionOptions(getOptions());
+        for (const st of statements) {
+          await this.client.queryPromise(connection, st.text, [], txOptions);
+        }
+        await this.client.queryPromise(connection, flushProfilerQuery);
+        await this.client.queryPromise(connection, finishProfilerSessionQuery);
+
+        // Sequential harvest over the single attachment (never interleave concurrent transactions on one socket).
+        const profStmts: any[] = await this.client.queryPromise(
+          connection,
+          profilerStatementsQuery(schemaPrefix, profileId)
+        );
+        const profReqs: any[] = await this.client.queryPromise(
+          connection,
+          profilerRequestsQuery(schemaPrefix, profileId)
+        );
+        const profPsql: any[] = await this.client.queryPromise(
+          connection,
+          profilerPsqlStatsQuery(schemaPrefix, profileId)
+        );
+
+        const routineSources = new Map<string, string>();
+        for (const row of profStmts ?? []) {
+          const type = String(row.STATEMENT_TYPE ?? "").trim().toUpperCase();
+          const name = String(row.ROUTINE_NAME ?? "").trim();
+          const pkg = String(row.PACKAGE_NAME ?? "").trim();
+          if (!name || pkg.toUpperCase() === "RDB$PROFILER") {
+            continue;
+          }
+          const key = `${type}:${name.toUpperCase()}`;
+          if (routineSources.has(key)) {
+            continue;
+          }
+          try {
+            if (type === "PROCEDURE" && !pkg) {
+              const bodyRows: any[] = await this.client.queryPromise(connection, getProcedureBodyQuery(name));
+              const src = String(bodyRows?.[0]?.PROCEDURE_SOURCE ?? "");
+              if (src) {
+                routineSources.set(key, src);
+              }
+            } else if (type === "TRIGGER") {
+              const bodyRows: any[] = await this.client.queryPromise(connection, getTriggerBodyQuery(name));
+              const src = String(bodyRows?.[0]?.TRIGGER_SOURCE ?? "");
+              if (src) {
+                routineSources.set(key, src);
+              }
+            }
+          } catch {
+            // Missing source permissions on a system/third-party routine is non-fatal.
+          }
+        }
+
+        const report = buildScriptProfileReport(
+          profileId,
+          profStmts ?? [],
+          profReqs ?? [],
+          profPsql ?? [],
+          routineSources
+        );
+        const plainSources: Record<string, string> = {};
+        routineSources.forEach((v, k) => {
+          plainSources[k] = v;
+        });
+        return {
+          report,
+          routineSources: plainSources,
+          connectionOptions: resolved.connectionOptions,
+        };
+      } finally {
+        await this.client
+          .queryPromise(connection, cleanupProfilerSessionQuery(schemaPrefix, profileId))
+          .catch(err => logger.error(`Script Profiler cleanup failed: ${err?.message ?? err}`));
+      }
+    } finally {
+      await this.client.detach(connection);
     }
   }
 

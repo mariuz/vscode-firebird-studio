@@ -749,6 +749,11 @@
         "category": "Firebird"
       },
       {
+        "command": "firebird.profileScript",
+        "title": "Profile SQL / PSQL Script (Firebird 5+)",
+        "category": "Firebird"
+      },
+      {
         "command": "firebird.history.open",
         "title": "Open in Editor",
         "category": "Firebird"
@@ -997,6 +1002,26 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show per-statement lifecycle messages in the **Messages** pane after running a batch, mirroring vscode-mssql's `mssql.results.showBatchMessages`. When disabled, successful statement notices are quieted and only errors/failures are listed."
+        },
+        "firebird.results.multiResultsLayout": {
+          "type": "string",
+          "enum": [
+            "tabs",
+            "split",
+            "stacked"
+          ],
+          "enumDescriptions": [
+            "One tab per statement plus the Messages tab (default).",
+            "Side-by-side two-column split layout for comparing multiple result sets simultaneously.",
+            "Vertically stacked panes showing every result set in execution order."
+          ],
+          "default": "tabs",
+          "markdownDescription": "Default layout when a batch produces multiple result sets, mirroring vscode-mssql 1.48.0's multi-results layout (`mssql.preview.multiResults`). Can also be switched live inside the results toolbar."
+        },
+        "firebird.results.followActiveEditor": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Automatically switch the open **Query Results** panel to show the last execution results of whichever SQL editor tab you focus (unless the panel is pinned via **📌 Pin**)."
         },
         "firebird.shortcuts": {
           "type": "object",
@@ -1320,6 +1345,11 @@
         },
         {
           "command": "firebird.runParameterizedQuery",
+          "when": "editorLangId == sql",
+          "group": "navigation"
+        },
+        {
+          "command": "firebird.profileScript",
           "when": "editorLangId == sql",
           "group": "navigation"
         },

@@ -52,7 +52,11 @@ export function registerMcpServer(context: vscode.ExtensionContext): vscode.Disp
     }
   });
   const exposureListener = mcpExposureChangedEmitter.event(() => didChangeEmitter.fire());
-  const auditLogWatcher = startAuditLogWatcher(getAuditLogPath(context));
+  // Defer mkdirSync + fs.watch until an MCP server session is actually resolved with at least one
+  // write-enabled connection, so a background wakeup from opening Copilot Chat pays zero disk I/O
+  // or OS watcher handles.
+  let auditLogWatcher: vscode.Disposable | undefined;
+  const lazyAuditLogDisposable = new vscode.Disposable(() => auditLogWatcher?.dispose());
 
   const provider: vscode.McpServerDefinitionProvider = {
     onDidChangeMcpServerDefinitions: didChangeEmitter.event,
@@ -67,15 +71,23 @@ export function registerMcpServer(context: vscode.ExtensionContext): vscode.Disp
       // Only here (not in provideMcpServerDefinitions()) because this is specifically where the
       // API docs say it's fine to do work needing user data/credentials.
       const exposed = await resolveExposedConnections(context);
+      const hasWriteEnabled = exposed.some((c: any) => c.writeEnabled === true);
+      const auditPath = hasWriteEnabled ? getAuditLogPath(context) : "";
+      if (hasWriteEnabled && !auditLogWatcher) {
+        auditLogWatcher = startAuditLogWatcher(auditPath);
+      }
       if (server instanceof vscode.McpStdioServerDefinition) {
-        server.env = { FIREBIRD_MCP_CONNECTIONS: JSON.stringify(exposed), FIREBIRD_MCP_AUDIT_LOG_PATH: getAuditLogPath(context) };
+        server.env = {
+          FIREBIRD_MCP_CONNECTIONS: JSON.stringify(exposed),
+          ...(auditPath ? { FIREBIRD_MCP_AUDIT_LOG_PATH: auditPath } : {}),
+        };
       }
       return server;
     },
   };
 
   const providerDisposable = lmAny.registerMcpServerDefinitionProvider(PROVIDER_ID, provider);
-  return vscode.Disposable.from(providerDisposable, configListener, exposureListener, didChangeEmitter, auditLogWatcher);
+  return vscode.Disposable.from(providerDisposable, configListener, exposureListener, didChangeEmitter, lazyAuditLogDisposable);
 }
 
 /** Resolves the password (via CredentialStore) for every saved connection with mcpExposed === true. Never includes connections that haven't explicitly opted in. */

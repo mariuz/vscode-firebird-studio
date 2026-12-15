@@ -42,6 +42,9 @@ $(() => {
   let messagesIncludeTimestamps = true;
   let showBatchMessages = true;
   let freezeFirstColumnByDefault = false;
+  let multiResultsLayout = "tabs"; // "tabs" | "split" | "stacked"
+  let followActiveEditor = false;
+  let resultsPinned = false;
   const tableActions = {}; // tableId -> { toggleEdit, addRow, apply, freeze, copySelection, copyInsert, copyIn, copyMarkdown }
 
   // ── Grid font customization (firebird.resultsFontSize/resultsFontFamily, mirroring
@@ -113,6 +116,9 @@ $(() => {
       messagesIncludeTimestamps = msg.data.messagesIncludeTimestamps !== false;
       showBatchMessages = msg.data.showBatchMessages !== false;
       freezeFirstColumnByDefault = msg.data.freezeFirstColumnByDefault === true;
+      multiResultsLayout = normalizeBatchLayout(msg.data.multiResultsLayout);
+      followActiveEditor = msg.data.followActiveEditor === true;
+      resultsPinned = msg.data.pinned === true;
       applyNullHighlight(msg.data.highlightNullValues !== false);
       renderBatch(msg.data.results, msg.data.recordsPerPage);
       announceStatus(describeBatchAnnouncement(msg.data.results));
@@ -347,6 +353,28 @@ $(() => {
     return $panel;
   }
 
+  function normalizeBatchLayout(mode) {
+    if (mode === "split" || mode === "stacked" || mode === "tabs") {
+      return mode;
+    }
+    return "tabs";
+  }
+
+  function paneHeaderTitle(index, result) {
+    const stmt = String((result && result.sql) || "Query");
+    return `#${index + 1} ${stmt}`;
+  }
+
+  function adjustVisibleDataTables() {
+    try {
+      if ($.fn && $.fn.dataTable && typeof $.fn.dataTable.tables === "function") {
+        $.fn.dataTable.tables({ visible: true, api: true }).columns.adjust();
+      }
+    } catch {
+      // ignore in stub-DOM test harness
+    }
+  }
+
   /** Selects a batch tab by its `data-tab` value — an index, or "messages". */
   function showBatchTab(tab) {
     $(".fb-tab").removeClass("active");
@@ -357,6 +385,46 @@ $(() => {
     // while it is showing — leaving the previous tab's table active would fire them at a grid the
     // user cannot see.
     activeTableId = tab === "messages" ? null : `batch-table-${tab}`;
+    adjustVisibleDataTables();
+  }
+
+  function applyBatchLayout(layout, resultCount, showMessagesInMulti) {
+    multiResultsLayout = normalizeBatchLayout(layout);
+    const $batchDiv = $("#batch-results");
+    const effective = resultCount > 1 ? multiResultsLayout : "tabs";
+    $batchDiv
+      .toggleClass("fb-layout-tabs", effective === "tabs")
+      .toggleClass("fb-layout-split", effective === "split")
+      .toggleClass("fb-layout-stacked", effective === "stacked");
+
+    $(".fb-layout-btn").removeClass("active");
+    $(`.fb-layout-btn[data-layout="${multiResultsLayout}"]`).addClass("active");
+
+    if (effective === "tabs") {
+      $(".fb-tab").show();
+      $(".fb-pane-header").hide();
+      $(".fb-multi-messages-btn").hide();
+      const currentActive = $(".fb-tab.active").data("tab");
+      showBatchTab(currentActive !== undefined ? currentActive : 0);
+      return;
+    }
+
+    // Split / Stacked multi-results layout: show every statement pane simultaneously
+    $(".fb-tab").hide();
+    $(".fb-pane-header").show();
+    $(".fb-multi-messages-btn").show().toggleClass("active", !!showMessagesInMulti);
+    for (let i = 0; i < resultCount; i++) {
+      $(`#panel-${i}`).show();
+    }
+    if (showMessagesInMulti) {
+      $("#panel-messages").show();
+    } else {
+      $("#panel-messages").hide();
+    }
+    if (!activeTableId) {
+      activeTableId = "batch-table-0";
+    }
+    adjustVisibleDataTables();
   }
 
   function renderBatch(results, recordsPerPage) {
@@ -384,9 +452,15 @@ $(() => {
       if (failedAt) { $tab.attr("title", `Failed on line ${failedAt}`); }
       $tabBar.append($tab);
 
-      // Panel
+      // Panel — kept visible during DataTables initialization so scroll header widths measure cleanly,
+      // then arranged by applyBatchLayout() below.
       const $panel = $("<div>").addClass("batch-panel").attr("id", `panel-${i}`);
-      if (i !== 0) { $panel.hide(); }
+      $panel.append(
+        $("<div>")
+          .addClass("fb-pane-header")
+          .html(`<span class="fb-pane-title">${escHtml(paneHeaderTitle(i, r))}</span><span class="tab-badge">${badge}</span>`)
+          .hide()
+      );
 
       const meta = `${r.durationMs} ms` + (r.rowCount ? ` · ${r.rowCount} row(s)` : "");
       $panel.append($("<div>").addClass("result-meta").text(meta));
@@ -404,10 +478,11 @@ $(() => {
         $panel.append($("<div>").addClass("result-message").text(r.message));
       } else if (r.tableBody && r.tableBody.length) {
         const tableId = `batch-table-${i}`;
+        $panel.on("mousedown focusin", () => {
+          activeTableId = tableId;
+        });
         // The panel must be in the document *before* the grid is built: DataTables measures the
-        // table to lay out its scroll container, and a detached one initialises to nothing. The
-        // original batch code said so in a comment ("Initialise DataTable after appending to DOM");
-        // extracting buildEditableTable() lost the ordering, and with it every batch row.
+        // table to lay out its scroll container, and a detached one initialises to nothing.
         $batchDiv.append($panel);
         buildEditableTable($panel, tableId, r.tableHeader, r.tableBody, recordsPerPage, r.editableTable, r.fullSql, r.paging);
         return; // don't fall through to append again
@@ -422,25 +497,96 @@ $(() => {
     // run rather than about a statement, so it belongs at the end rather than displacing the
     // first result from the position the eye lands on.
     const failures = results.filter(r => r.error).length;
+    const msgBadge = failures ? `⚠ ${failures}` : results.length;
     $tabBar.append(
       $("<button>")
         .addClass("fb-tab fb-tab-messages")
         .attr("data-tab", "messages")
         .attr("title", "What every statement in this run did")
-        .html(`<span class="tab-label">Messages</span><span class="tab-badge">${failures ? `⚠ ${failures}` : results.length}</span>`)
+        .html(`<span class="tab-label">Messages</span><span class="tab-badge">${msgBadge}</span>`)
     );
     $batchDiv.append(buildMessagesPanel(results).hide());
+
+    // Multi-results layout & Pin/Follow controls (mssql 1.48.0)
+    let multiMessagesOpen = messagesDefaultOpen;
+    const $controls = $("<div>").addClass("fb-layout-controls");
+    if (results.length > 1) {
+      const modes = [
+        { id: "tabs", label: "Tabs", title: "One tab per statement" },
+        { id: "split", label: "◫ Split", title: "View multiple result sets side by side" },
+        { id: "stacked", label: "☰ Stacked", title: "Stack all result sets vertically" },
+      ];
+      modes.forEach(m => {
+        $controls.append(
+          $("<button>")
+            .addClass("btn-grid-action fb-layout-btn")
+            .attr("type", "button")
+            .attr("data-layout", m.id)
+            .attr("title", m.title)
+            .text(m.label)
+            .on("click", () => {
+              applyBatchLayout(m.id, results.length, multiMessagesOpen);
+              vscode.postMessage({ command: "setMultiResultsState", data: { layout: m.id } });
+            })
+        );
+      });
+      $controls.append(
+        $("<button>")
+          .addClass("btn-grid-action fb-multi-messages-btn")
+          .attr("type", "button")
+          .attr("title", "Show/hide the batch Messages log beneath the panes")
+          .html(`Messages <span class="tab-badge">${msgBadge}</span>`)
+          .hide()
+          .on("click", () => {
+            multiMessagesOpen = !multiMessagesOpen;
+            applyBatchLayout(multiResultsLayout, results.length, multiMessagesOpen);
+          })
+      );
+    }
+
+    const $followBtn = $("<button>")
+      .addClass("btn-grid-action fb-follow-btn")
+      .attr("type", "button");
+    function syncFollowButton() {
+      const following = followActiveEditor && !resultsPinned;
+      $followBtn
+        .toggleClass("active", following)
+        .text(resultsPinned ? "📌 Pinned" : (followActiveEditor ? "⇄ Following Editor" : "📌 Pin / Follow"))
+        .attr(
+          "title",
+          following
+            ? "Following active SQL editor — click to pin these results in place"
+            : "Click to follow active SQL editor tabs automatically"
+        );
+    }
+    $followBtn.on("click", () => {
+      if (followActiveEditor && !resultsPinned) {
+        resultsPinned = true;
+      } else {
+        resultsPinned = false;
+        followActiveEditor = true;
+      }
+      syncFollowButton();
+      vscode.postMessage({
+        command: "setMultiResultsState",
+        data: { pinned: resultsPinned, followActiveEditor },
+      });
+    });
+    syncFollowButton();
+    $controls.append($followBtn);
+    $tabBar.append($controls);
 
     // Tab switching
     $tabBar.off("click", ".fb-tab").on("click", ".fb-tab", function () {
       showBatchTab($(this).data("tab"));
     });
 
-    if (messagesDefaultOpen) {
-      showBatchTab("messages");
-    }
-
     $tabBar.show();
+    if (multiResultsLayout === "tabs" && messagesDefaultOpen) {
+      showBatchTab("messages");
+    } else {
+      applyBatchLayout(multiResultsLayout, results.length, multiMessagesOpen);
+    }
   }
 
   // ── Single-result (legacy) ────────────────────────────────────────────────
@@ -1796,6 +1942,7 @@ $(() => {
       computeSelectionStats, formatSelectionStats,
       resultsFontProperties,
       renderCell, gridColumns, NULL_SENTINEL, prepareGridXlsxRows,
+      normalizeBatchLayout, paneHeaderTitle,
       describeResultsAnnouncement, describeBatchAnnouncement, describeChartAnnouncement,
       playSyntheticChime, playCompletionChime,
     };

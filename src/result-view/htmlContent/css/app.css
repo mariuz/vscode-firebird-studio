@@ -1022,3 +1022,60 @@ body.vscode-high-contrast table.dataTable thead .sorting {
   white-space: nowrap;
   border: 0;
 }
+
+/* ── Side-by-side (Split) & Stacked multi-results layout (mssql 1.48.0) ──── */
+
+.fb-layout-controls {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+}
+
+#batch-results.fb-layout-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 8px;
+  align-items: start;
+}
+
+#batch-results.fb-layout-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 8px;
+}
+
+#batch-results.fb-layout-split .batch-panel,
+#batch-results.fb-layout-stacked .batch-panel {
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.28));
+  border-radius: 4px;
+  padding: 8px;
+  min-width: 0;
+  overflow: auto;
+}
+
+#batch-results.fb-layout-split #panel-messages {
+  grid-column: 1 / -1;
+}
+
+.fb-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  margin-bottom: 6px;
+  border-radius: 3px;
+  background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.1));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fb-pane-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

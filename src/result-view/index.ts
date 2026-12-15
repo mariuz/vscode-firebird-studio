@@ -19,6 +19,12 @@ import { ConnectionOptions } from "../interfaces";
 import { getConnectionLabel } from "../shared/utils";
 import { resultsPanelTitle } from "./results-title";
 import { buildXlsxWorkbook } from "../shared/xlsx-writer";
+import {
+  EditorResultsCache,
+  MultiResultsLayout,
+  normalizeMultiResultsLayout,
+  shouldSwitchResultsForEditor,
+} from "./multi-results";
 
 type ActualPlanResult = { nodes: ActualPlanNode[] } | { error: string };
 
@@ -165,6 +171,16 @@ export default class ResultView extends QueryResultsView implements Disposable {
    *  query (a real re-execution, not just a re-fetch) every time the user switches back to it. */
   private actualPlanCache = new Map<string, ActualPlanResult>();
   private pendingCompletionSound?: { hasError: boolean; soundFileData?: string };
+  private currentDocumentUri?: string;
+  private pinned = false;
+  private followOverride?: boolean;
+  private layoutOverride?: MultiResultsLayout;
+  private editorSnapshots = new EditorResultsCache<{
+    batchResults: PreparedResultSet[];
+    recordsPerPage: string;
+    revealable: boolean;
+    connection?: ConnectionOptions;
+  }>(8);
 
   constructor(private extensionPath: string) {
     super("resultview", "Firebird Query Results", "table");
@@ -295,17 +311,77 @@ export default class ResultView extends QueryResultsView implements Disposable {
    * started. Reading the active connection here instead would mislabel a long run if the user
    * switched editors while it ran.
    */
-  displayBatch(batchResults: BatchResult[], recordsPerPage: string, revealable = false, connection?: ConnectionOptions) {
+  displayBatch(
+    batchResults: BatchResult[],
+    recordsPerPage: string,
+    revealable = false,
+    connection?: ConnectionOptions,
+    documentUri?: string
+  ) {
     this.labelWith(connection);
+    this.currentDocumentUri = documentUri;
     this.revealable = revealable;
     this.batchResults = batchResults.map(r => this.prepareBatchResult(r));
     this.resultSet = undefined;
     this.recordsPerPage = recordsPerPage;
     this.planCache.clear();
     this.actualPlanCache.clear();
+    if (documentUri) {
+      this.editorSnapshots.set(documentUri, {
+        batchResults: this.batchResults,
+        recordsPerPage,
+        revealable,
+        connection: this.resultConnection,
+      });
+    }
     const hasError = batchResults.some(r => !!r.error);
     this.triggerCompletionSound(hasError);
     this.show(join(this.extensionPath, "src", "result-view", "htmlContent", "index.html"));
+  }
+
+  /**
+   * Called when the focused text editor changes. When "Follow Active Editor" is enabled and the
+   * results panel is open and unpinned, restores the newly focused editor's cached results without
+   * re-executing any SQL.
+   */
+  public notifyActiveEditorChanged(documentUri: string | undefined): boolean {
+    const followActiveEditor = this.followOverride ?? getOptions().followActiveEditor;
+    const shouldSwitch = shouldSwitchResultsForEditor({
+      isViewOpen: Boolean(this.webview),
+      followActiveEditor,
+      isPinned: this.pinned,
+      activeDocumentUri: documentUri,
+      currentDocumentUri: this.currentDocumentUri,
+      hasCachedSnapshot: this.editorSnapshots.has(documentUri),
+    });
+    if (!shouldSwitch || !documentUri) {
+      return false;
+    }
+    const snap = this.editorSnapshots.get(documentUri);
+    if (!snap) {
+      return false;
+    }
+    this.currentDocumentUri = documentUri;
+    this.labelWith(snap.connection);
+    this.batchResults = snap.batchResults;
+    this.resultSet = undefined;
+    this.recordsPerPage = snap.recordsPerPage;
+    this.revealable = snap.revealable;
+    this.planCache.clear();
+    this.actualPlanCache.clear();
+    void this.sendData();
+    return true;
+  }
+
+  public retargetDocumentResults(fromUri: string, toUri: string): void {
+    this.editorSnapshots.retarget(fromUri, toUri);
+    if (this.currentDocumentUri === fromUri) {
+      this.currentDocumentUri = toUri;
+    }
+  }
+
+  public evictDocumentResults(documentUri: string): void {
+    this.editorSnapshots.delete(documentUri);
   }
 
   handleMessage(message: Message): void {
@@ -378,6 +454,24 @@ export default class ResultView extends QueryResultsView implements Disposable {
       );
       return;
     }
+
+    if (message.command === "setMultiResultsState") {
+      const payload = message.data as {
+        pinned?: boolean;
+        followActiveEditor?: boolean;
+        layout?: string;
+      };
+      if (typeof payload?.pinned === "boolean") {
+        this.pinned = payload.pinned;
+      }
+      if (typeof payload?.followActiveEditor === "boolean") {
+        this.followOverride = payload.followActiveEditor;
+      }
+      if (payload?.layout !== undefined) {
+        this.layoutOverride = normalizeMultiResultsLayout(payload.layout);
+      }
+      return;
+    }
   }
 
   private async handleExportXlsx(data: {
@@ -421,7 +515,10 @@ export default class ResultView extends QueryResultsView implements Disposable {
       shortcuts, resultsFontSize, resultsFontFamily, maxResultRows,
       messagesDefaultOpen, messagesIncludeTimestamps,
       freezeFirstColumnByDefault, showBatchMessages, highlightNullValues,
+      multiResultsLayout, followActiveEditor,
     } = getOptions();
+    const effectiveLayout = this.layoutOverride ?? multiResultsLayout;
+    const effectiveFollow = this.followOverride ?? followActiveEditor;
     const engineMajor = await this.engineMajorVersion();
 
     if (this.batchResults) {
@@ -435,6 +532,9 @@ export default class ResultView extends QueryResultsView implements Disposable {
           results, recordsPerPage: this.recordsPerPage, shortcuts, resultsFontSize, resultsFontFamily,
           revealable: this.revealable, messagesDefaultOpen, messagesIncludeTimestamps,
           freezeFirstColumnByDefault, showBatchMessages, highlightNullValues,
+          multiResultsLayout: effectiveLayout,
+          followActiveEditor: effectiveFollow,
+          pinned: this.pinned,
         },
       });
     } else if (!this.resultSet) {

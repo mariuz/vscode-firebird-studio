@@ -62,6 +62,10 @@ export interface Options {
   freezeFirstColumnByDefault: boolean;
   /** Mark NULL cells in result grids so they cannot be mistaken for text (`firebird.resultsGrid.highlightNullValues`). */
   highlightNullValues: boolean;
+  /** Default multi-result batch layout (`firebird.results.multiResultsLayout`). */
+  multiResultsLayout: "tabs" | "split" | "stacked";
+  /** Follow active SQL editor's cached results when switching editor tabs (`firebird.results.followActiveEditor`). */
+  followActiveEditor: boolean;
   /** Show per-statement lifecycle messages in the Messages pane after a batch run. */
   showBatchMessages: boolean;
   /** Show real-time query execution status indicator and timer in the status bar. */

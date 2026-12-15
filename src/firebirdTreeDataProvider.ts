@@ -17,6 +17,8 @@ export class FirebirdTreeDataProvider implements TreeDataProvider<FirebirdTree>,
   public readonly onDidChangeTreeData: Event<FirebirdTree | undefined> = this._onDidChangeTreeData.event;
 
   public savedConnections: { [key: string]: ConnectionOptions } = {};
+  public hasOpenedView = false;
+  public onFirstOpen?: () => void;
 
   constructor(private context: ExtensionContext) {}
 
@@ -140,6 +142,10 @@ export class FirebirdTreeDataProvider implements TreeDataProvider<FirebirdTree>,
       }
     }
     Global.initStatusBarItems();
+    if (!this.hasOpenedView) {
+      this.hasOpenedView = true;
+      this.onFirstOpen?.();
+    }
     logger.debug("Get host nodes end.");
     return nodeHosts;
   }

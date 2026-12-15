@@ -20,6 +20,7 @@ import QueryResultsView, {AnalyzeResultsRequest, AnalyzePlanRequest, ViewTableDi
 import {SchemaDesigner} from "./schema-designer";
 import {QueryPlanView} from "./query-plan-view";
 import {ProfilerView} from "./profiler";
+import {PsqlProfilerView} from "./psql-profiler-view";
 import MockData from "./mock-data/mock-data";
 import LanguageServer from "./language-server";
 import * as cp from 'node:child_process';
@@ -27,6 +28,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {extractChangelogEntry, summarizeChangelogEntry, decideWhatsNewAction} from "./shared/changelog-notice";
 import {isAgentManagedWorkspace} from "./shared/agent-workspace";
+import {hasOpenFirebirdDocuments, isFirebirdDocumentLike, shouldAutoActivateGlobalDefault} from "./shared/activation-scope";
 import {registerQueryTimelineIfSupported} from "./query-history/timeline-provider";
 import {extractNamedParameters, rewriteNamedParametersToPositional, coerceParamValue, ParamType} from "./shared/parameterized-query";
 import {formatSQL} from "./shared/sql-formatter";
@@ -207,11 +209,22 @@ export function activate(context: ExtensionContext) {
   const firebirdLanguageServer = new LanguageServer();
   const firebirdDatabaseWords = new KeywordsDb();
   const firebirdTreeDataProvider = new FirebirdTreeDataProvider(context);
+  firebirdTreeDataProvider.onFirstOpen = () => {
+    void activateDefaultConnection();
+  };
 
   /* Workspace-level or global-level connections: auto-activate the default one
-     and keep the tree in sync whenever the file is created/edited/removed. */
+     and keep the tree in sync whenever the file is created/edited/removed.
+     Global saved defaults wait until Firebird context is actually present (see activation-scope.ts),
+     so a background wakeup from Copilot Chat enumerating MCP providers never pops a connection
+     toast or status-bar item in an unrelated non-SQL workspace. */
   void activateDefaultConnection();
   context.subscriptions.push(
+    workspace.onDidOpenTextDocument(doc => {
+      if (!Global.activeConnection && isFirebirdDocumentLike(doc)) {
+        void activateDefaultConnection();
+      }
+    }),
     workspace.onDidChangeWorkspaceFolders(() => {
       commands.executeCommand("firebird.explorer.refresh");
       void activateDefaultConnection();
@@ -224,6 +237,8 @@ export function activate(context: ExtensionContext) {
     firebirdJsonWatcher.onDidCreate(() => commands.executeCommand("firebird.explorer.refresh")),
     firebirdJsonWatcher.onDidDelete(() => commands.executeCommand("firebird.explorer.refresh"))
   );
+
+  const firebirdQueryResults = new QueryResultsView(context.extensionPath);
 
   /* Per-editor connection binding (firebird.newEditorConnectionBehavior):
      When the user switches focus to a different .sql / .fbnb editor tab,
@@ -247,11 +262,13 @@ export function activate(context: ExtensionContext) {
           visibleUris,
           onAdopt: (fromUri, toUri) => {
             void queryHistoryProvider.retargetDocument(fromUri, toUri);
+            firebirdQueryResults.retargetDocumentResults(fromUri, toUri);
           },
         });
       }
 
       Global.refreshStatusBarForActiveEditor();
+      firebirdQueryResults.notifyActiveEditorChanged(activeUri);
 
       // newEditorConnectionBehavior: when opening a new sql file, apply the
       // configured connection strategy if the editor has no binding yet.
@@ -291,6 +308,7 @@ export function activate(context: ExtensionContext) {
         visibleUris,
         onAdopt: (fromUri, toUri) => {
           void queryHistoryProvider.retargetDocument(fromUri, toUri);
+          firebirdQueryResults.retargetDocumentResults(fromUri, toUri);
         },
       })) {
         Global.refreshStatusBarForActiveEditor();
@@ -298,6 +316,7 @@ export function activate(context: ExtensionContext) {
     }),
     workspace.onDidCloseTextDocument(doc => {
       Global.handleCloseTextDocument(doc);
+      firebirdQueryResults.evictDocumentResults(doc.uri.toString());
     })
   );
 
@@ -318,8 +337,18 @@ export function activate(context: ExtensionContext) {
     const conns = await loadWorkspaceConnections();
     let chosen = conns.find(c => c.isDefault) ?? (conns.length === 1 ? conns[0] : undefined);
 
-    // 2. Fall back to global saved default connection
+    // 2. Fall back to global saved default connection — only once Firebird context is present in
+    // this window (workspace config, open .sql/.fbnb, or opened DB Explorer view).
     if (!chosen) {
+      const notebooks = ((workspace as any).notebookDocuments ?? []) as Array<{ notebookType?: string; uri?: { toString(): string } }>;
+      const allowGlobalDefault = shouldAutoActivateGlobalDefault({
+        hasWorkspaceConnections: conns.length > 0,
+        hasSqlOrNotebookOpen: hasOpenFirebirdDocuments(workspace.textDocuments, notebooks),
+        explorerViewOpened: firebirdTreeDataProvider.hasOpenedView,
+      });
+      if (!allowGlobalDefault) {
+        return;
+      }
       const saved = context.globalState.get<{ [key: string]: ConnectionOptions }>(Constants.ConectionsKey) ?? {};
       const savedList = Object.keys(saved).map(id => ({ ...saved[id], id }));
       chosen = savedList.find(c => c.isDefault);
@@ -330,7 +359,6 @@ export function activate(context: ExtensionContext) {
     Global.activeConnection = { ...chosen, password: password ?? "" };
   }
   const firebirdMockData = new MockData(context.extensionPath);
-  const firebirdQueryResults = new QueryResultsView(context.extensionPath);
   /* NULL highlighting is pure styling, so a change is pushed to the open results instead of
      waiting for the next run. send() is a no-op when no results webview exists. */
   context.subscriptions.push(
@@ -343,6 +371,7 @@ export function activate(context: ExtensionContext) {
   const firebirdSchemaDesigner = new SchemaDesigner(context.extensionPath);
   const firebirdQueryPlanView = new QueryPlanView(context.extensionPath);
   const firebirdProfilerView = new ProfilerView(context.extensionPath);
+  const firebirdPsqlProfilerView = new PsqlProfilerView();
 
   /* SQL linter */
   const sqlLinter = new SqlLinter();
@@ -513,6 +542,7 @@ export function activate(context: ExtensionContext) {
     firebirdSchemaDesigner,
     firebirdQueryPlanView,
     firebirdProfilerView,
+    firebirdPsqlProfilerView,
     firebirdLanguageServer,
     sqlLinter,
     executionDiagnostics,
@@ -1096,7 +1126,13 @@ export function activate(context: ExtensionContext) {
           commands.executeCommand("firebird.explorer.refresh");
           firebirdQueryResults.triggerCompletionSound(false);
         } else {
-          firebirdQueryResults.displayBatch(batchResults, config.recordsPerPage, source !== undefined, runConnection);
+          firebirdQueryResults.displayBatch(
+            batchResults,
+            config.recordsPerPage,
+            source !== undefined,
+            runConnection,
+            source?.document.uri.toString()
+          );
         }
       })
       .catch(error => {
@@ -2876,6 +2912,29 @@ export function activate(context: ExtensionContext) {
         ? (editor.selection.isEmpty ? editor.document.getText() : editor.document.getText(editor.selection))
         : undefined;
       firebirdQueryPlanView.open(sql);
+    })
+  );
+
+  /* COMMAND: profile the active SQL / PSQL script on Firebird 5.0+ via RDB$PROFILER */
+  context.subscriptions.push(
+    commands.registerCommand("firebird.profileScript", async () => {
+      const editor = window.activeTextEditor;
+      const hasSelection = Boolean(editor && !editor.selection.isEmpty);
+      const sql = editor?.document.languageId === "sql"
+        ? (hasSelection ? editor.document.getText(editor.selection) : editor.document.getText())
+        : undefined;
+      const baseLineOffset = hasSelection && editor ? editor.selection.start.line : 0;
+      const conn = Global.activeConnection;
+      try {
+        await firebirdPsqlProfilerView.runAndShow(sql, editor?.document, baseLineOffset, conn);
+      } catch (err: any) {
+        if (err?.empty) {
+          window.showWarningMessage(err.message || "Nothing to profile in the current SQL editor.");
+          return;
+        }
+        logger.error(err?.message ?? err);
+        logger.showError(`SQL/PSQL Script Profiler failed: ${err?.message ?? err}`);
+      }
     })
   );
 

@@ -40,6 +40,8 @@ export function getOptions() {
     freezeFirstColumnByDefault: _freezeFirstColumnByDefault(),
     highlightNullValues: _highlightNullValues(),
     showBatchMessages: _showBatchMessages(),
+    multiResultsLayout: _multiResultsLayout(),
+    followActiveEditor: _followActiveEditor(),
     quickQueries: _quickQueries(),
     showQueryExecutionStatus: _showQueryExecutionStatus(),
     playCompletionSound: _playCompletionSound(),
@@ -391,6 +393,19 @@ function _highlightNullValues(): boolean {
 function _showBatchMessages(): boolean {
   const conf: any = getConfig().get("results.showBatchMessages");
   return typeof conf === "boolean" ? conf : properties["firebird.results.showBatchMessages"]["default"];
+}
+
+function _multiResultsLayout(): "tabs" | "split" | "stacked" {
+  const conf: any = getConfig().get("results.multiResultsLayout");
+  if (conf === "tabs" || conf === "split" || conf === "stacked") {
+    return conf;
+  }
+  return properties["firebird.results.multiResultsLayout"]["default"];
+}
+
+function _followActiveEditor(): boolean {
+  const conf: any = getConfig().get("results.followActiveEditor");
+  return typeof conf === "boolean" ? conf : properties["firebird.results.followActiveEditor"]["default"];
 }
 
 /**

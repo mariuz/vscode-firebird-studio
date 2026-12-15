@@ -265,6 +265,19 @@ suite("Excel (.xlsx) export — src/shared/xlsx-writer.ts", function () {
       assert.ok(sheet.includes("<autoFilter "));
       assert.ok(!sheet.includes('r="B2"'), "NULL_SENTINEL must export as blank cell");
       assert.ok(sheet.includes("&lt;null&gt;"), "literal '<null>' VARCHAR preserved as string");
+
+      // Also cover ResultView exportXlsx guards: empty headers, cancelled save dialog, and writeFile error
+      const guardView = new ResultView("/mock/path");
+      guardView.handleMessage({ command: "exportXlsx", data: {} } as any); // empty headers guard
+      win.showSaveDialog = () => Promise.resolve(undefined);
+      guardView.handleMessage({ command: "exportXlsx", data: payload } as any); // cancelled dialog
+      await new Promise(r => setTimeout(r, 10));
+
+      win.showSaveDialog = () => Promise.resolve({ fsPath: "/tmp/fail.xlsx" });
+      ws.fs.writeFile = () => Promise.reject(new Error("ENOSPC"));
+      guardView.handleMessage({ command: "exportXlsx", data: payload } as any); // write failure
+      await new Promise(r => setTimeout(r, 10));
+      guardView.dispose();
     } finally {
       win.showSaveDialog = origSave;
       ws.fs.writeFile = origWrite;
