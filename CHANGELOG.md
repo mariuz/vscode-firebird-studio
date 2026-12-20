@@ -2,7 +2,7 @@
 
 All notable changes to the "vscode-firebird-studio" extension will be documented in this file.
 
-## Unreleased
+## 0.4.0 - 2026-12-20
 
 ### Fixed
 
