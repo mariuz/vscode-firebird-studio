@@ -465,7 +465,7 @@ $(() => {
       const meta = `${r.durationMs} ms` + (r.rowCount ? ` · ${r.rowCount} row(s)` : "");
       $panel.append($("<div>").addClass("result-meta").text(meta));
 
-      const note = truncationNote(r.truncatedFrom, r.rowCount, r.moreRows);
+      const note = truncationNote(r.truncatedFrom, r.rowCount, r.moreRows, r.truncatedByBytes);
       if (note) { $panel.append($("<div>").addClass("result-message").text(note)); }
 
       if (r.error) {
@@ -596,7 +596,7 @@ $(() => {
     $("#single-result").show();
     const $target = $("#single-result-table").empty();
     // Same disclosure as the batch view: a trimmed result must say so rather than look complete.
-    const note = truncationNote(data.truncatedFrom, (data.tableBody || []).length, data.moreRows);
+    const note = truncationNote(data.truncatedFrom, (data.tableBody || []).length, data.moreRows, data.truncatedByBytes);
     if (note) { $target.append($("<div>").addClass("result-message").text(note)); }
     buildEditableTable($target, "query-results", data.tableHeader, data.tableBody, data.recordsPerPage, data.editableTable, undefined, data.paging, data.autoEdit);
     $("body").addClass("loaded");
@@ -1826,7 +1826,10 @@ $(() => {
    * that a partial result is *stated* rather than silently displayed, which is exactly the
    * behaviour worth pinning down with a test.
    */
-  function truncationNote(truncatedFrom, shown, moreRows) {
+  function truncationNote(truncatedFrom, shown, moreRows, truncatedByBytes) {
+    if (truncatedByBytes && truncatedFrom && truncatedFrom > shown) {
+      return `Showing the first ${shown} of ${truncatedFrom} rows (payload byte limit reached) — raise or disable the limit with the "firebird.maxResultBytes" setting.`;
+    }
     if (truncatedFrom && truncatedFrom > shown) {
       return `Showing the first ${shown} of ${truncatedFrom} rows — raise or disable the limit with the "firebird.maxResultRows" setting.`;
     }

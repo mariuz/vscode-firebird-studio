@@ -2,7 +2,13 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { buildConnectConfig, SshTunnelClient } from '../shared/ssh-tunnel';
+import {
+  buildConnectConfig,
+  parseIdentityAgentFromSshConfig,
+  resolveSshAgent,
+  SshTunnelClient,
+  WINDOWS_OPENSSH_AGENT_PIPE,
+} from '../shared/ssh-tunnel';
 import { ConnectionOptions, SshTunnelOptions } from '../interfaces';
 import { ClientI } from '../shared/driver';
 
@@ -87,7 +93,127 @@ suite('buildConnectConfig – agent auth', function () {
       this.skip(); // pageant fallback applies instead on Windows
     }
     const tunnel: SshTunnelOptions = { host: 'h', port: 22, user: 'u', authMethod: 'agent' };
-    assert.throws(() => buildConnectConfig(tunnel, {}), /no SSH agent was found/);
+    assert.throws(() => buildConnectConfig(tunnel, {}, { sshConfigContent: null }), /no SSH agent was found/);
+  });
+
+  test('honors ~/.ssh/config IdentityAgent with quoted paths, ~ expansion, and Host matching', function () {
+    const sshConfig = [
+      '# Global comment',
+      'Host bastion.prod.*',
+      '  IdentityAgent "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"',
+      'Host *.internal !skip.internal',
+      '  IdentityAgent = $CUSTOM_AGENT_SOCK',
+      'Host *',
+      '  IdentityAgent ~/.1password/agent.sock',
+    ].join('\n');
+
+    assert.strictEqual(
+      parseIdentityAgentFromSshConfig(sshConfig, 'bastion.prod.eu'),
+      '~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'
+    );
+    assert.strictEqual(
+      resolveSshAgent('bastion.prod.eu', {
+        platform: 'darwin',
+        homeDir: '/Users/alice',
+        env: {},
+        sshConfigContent: sshConfig,
+      }),
+      path.join('/Users/alice', 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock')
+    );
+
+    assert.strictEqual(
+      resolveSshAgent('db.internal', {
+        platform: 'linux',
+        homeDir: '/home/alice',
+        env: { CUSTOM_AGENT_SOCK: '/run/user/1000/custom.sock' },
+        sshConfigContent: sshConfig,
+      }),
+      '/run/user/1000/custom.sock'
+    );
+
+    // Negated host skips *.internal and falls through to Host *
+    assert.strictEqual(
+      resolveSshAgent('skip.internal', {
+        platform: 'linux',
+        homeDir: '/home/alice',
+        env: {},
+        sshConfigContent: sshConfig,
+      }),
+      path.join('/home/alice', '.1password/agent.sock')
+    );
+  });
+
+  test('IdentityAgent none throws explicitly and SSH_AUTH_SOCK keyword reads env', function () {
+    assert.throws(
+      () =>
+        resolveSshAgent('locked.host', {
+          platform: 'linux',
+          env: { SSH_AUTH_SOCK: '/tmp/ignored.sock' },
+          sshConfigContent: 'Host locked.host\n  IdentityAgent none\n',
+        }),
+      /IdentityAgent is set to "none"/
+    );
+
+    assert.strictEqual(
+      resolveSshAgent('any.host', {
+        platform: 'linux',
+        env: { SSH_AUTH_SOCK: '/tmp/env.sock' },
+        sshConfigContent: 'Host *\n  IdentityAgent SSH_AUTH_SOCK\n',
+      }),
+      '/tmp/env.sock'
+    );
+
+    // Inline comment, Match block isolation, bare ~, and unset $VAR falling back to SSH_AUTH_SOCK
+    const mixedConfig = [
+      'InvalidLineWithoutValue',
+      'Match exec "true"',
+      '  IdentityAgent /ignored/match.sock',
+      'Host inline.host',
+      '  IdentityAgent /run/inline.sock # trailing comment',
+      'Host tilde.host',
+      '  IdentityAgent ~',
+      'Host missingvar.host',
+      '  IdentityAgent ${UNSET_AGENT_VAR}',
+    ].join('\n');
+
+    assert.strictEqual(
+      resolveSshAgent('inline.host', { platform: 'linux', env: {}, sshConfigContent: mixedConfig }),
+      '/run/inline.sock'
+    );
+    assert.strictEqual(
+      resolveSshAgent('tilde.host', { platform: 'linux', homeDir: '/home/u', env: {}, sshConfigContent: mixedConfig }),
+      '/home/u'
+    );
+    assert.strictEqual(
+      resolveSshAgent('missingvar.host', {
+        platform: 'linux',
+        env: { SSH_AUTH_SOCK: '/tmp/fallback.sock' },
+        sshConfigContent: mixedConfig,
+      }),
+      '/tmp/fallback.sock'
+    );
+  });
+
+  test('on Windows prefers OpenSSH Authentication Agent named pipe and falls back to Pageant', function () {
+    assert.strictEqual(
+      resolveSshAgent('bastion.example.com', {
+        platform: 'win32',
+        env: {},
+        sshConfigContent: null,
+        pipeExists: p => p === WINDOWS_OPENSSH_AGENT_PIPE,
+      }),
+      WINDOWS_OPENSSH_AGENT_PIPE
+    );
+
+    assert.strictEqual(
+      resolveSshAgent('bastion.example.com', {
+        platform: 'win32',
+        env: {},
+        sshConfigContent: null,
+        pipeExists: () => false,
+      }),
+      'pageant'
+    );
   });
 });
 

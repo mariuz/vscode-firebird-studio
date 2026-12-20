@@ -14,6 +14,16 @@ export namespace Schema {
      * older servers and when no default schema is configured.
      */
     searchPath?: string[];
+    /** Optional stored procedures / user functions with input parameters for SignatureHelp. */
+    procedures?: Schema.Procedure[];
+  }
+
+  export interface Procedure {
+    name: string;
+    schema?: string;
+    inputs: Schema.Field[];
+    outputs?: Schema.Field[];
+    description?: string;
   }
 
   export interface Table {

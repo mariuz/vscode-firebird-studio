@@ -2,6 +2,20 @@
 
 All notable changes to the "vscode-firebird-studio" extension will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- **SQL Function & Stored Procedure Signature Help (`SignatureHelpProvider`).** Live parameter signature hints while typing calls to 60+ Firebird built-in SQL functions (aggregate, string, date/time, math, conditional, UUID/hash, `RDB$GET_CONTEXT`/`RDB$SET_CONTEXT`, bitwise) and connected database stored procedures across `.sql`, untitled SQL, and SQL notebook cells.
+- **Query Editor CodeLens (`firebird.editor.codeLens.enabled`).** Inline CodeLens actions above SQL statements showing the active/bound connection switcher, **Run**, and **Explain Plan** (for `SELECT`/`WITH`/`UPDATE`/`DELETE`), updating live when switching connections.
+- **Result Payload Byte Cap (`firebird.maxResultBytes`).** Protects the Query Results webview from oversized `BLOB`/`VARCHAR` payloads (default 50 MB, `0` = unlimited) alongside `firebird.maxResultRows`, always keeping at least one row and displaying a clear truncation banner when reached.
+- **Connection Group Default Expansion (`firebird.explorer.defaultGroupExpansion`).** Choose whether host and connection-group folders in Object Explorer start `"collapsed"` (default) or `"expanded"`.
+
+### Changed
+
+- **Updated Firebird Node Drivers & Retired Vendored Tarball.** Upgraded `node-firebird` to `^2.28.0`, `node-firebird-driver` and `node-firebird-driver-native` to `^3.7.1`, and `node-firebird-native-api` to `^3.3.0`, removing the vendored `node-firebird-driver` tarball now that `3.7.1` includes `ConnectOptions.searchPath` (`isc_dpb_search_path`).
+- **Improved SSH Tunnel Agent Auto-Discovery.** `authMethod: "agent"` now honors `~/.ssh/config` `IdentityAgent` directives (supporting `Host` patterns, quoted paths, `~`/`$VAR` expansion, and `none`) for 1Password/Secretive/KeePassXC, and prefers the Windows OpenSSH Authentication Agent named pipe (`\\.\pipe\openssh-ssh-agent`) with Pageant fallback.
+
 ## 0.4.0 - 2026-12-20
 
 ### Fixed

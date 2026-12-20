@@ -366,6 +366,9 @@ export function activate(context: ExtensionContext) {
       if (e.affectsConfiguration("firebird.resultsGrid.highlightNullValues")) {
         firebirdQueryResults.send({ command: "gridOptions", data: { highlightNullValues: getOptions().highlightNullValues } });
       }
+      if (e.affectsConfiguration("firebird.editor.codeLens.enabled")) {
+        firebirdLanguageServer.refreshCodeLenses();
+      }
     })
   );
   const firebirdSchemaDesigner = new SchemaDesigner(context.extensionPath);
@@ -552,6 +555,23 @@ export function activate(context: ExtensionContext) {
 
   firebirdLanguageServer.setSchemaHandler(_doc => {
     return firebirdDatabaseWords.getSchema();
+  });
+
+  firebirdLanguageServer.setConnectionLabelHandler(doc => {
+    const uri = doc.uri.toString();
+    const conn = Global.hasEditorConnection(uri)
+      ? Global.getEditorConnection(uri)
+      : Global.globalActiveConnection;
+    return conn ? getConnectionLabel(conn) : undefined;
+  });
+
+  Global.onActiveConnectionChanged = () => {
+    firebirdLanguageServer.refreshCodeLenses();
+  };
+  context.subscriptions.push({
+    dispose: () => {
+      Global.onActiveConnectionChanged = undefined;
+    },
   });
 
   // firebirdMockData.display([], "10");
@@ -1205,7 +1225,19 @@ export function activate(context: ExtensionContext) {
    * the first `;`.
    */
   context.subscriptions.push(
-    commands.registerCommand("firebird.runCurrentStatement", () => {
+    commands.registerCommand("firebird.runCurrentStatement", (codeLensArg?: { sql?: string; baseOffset?: number; documentUri?: string }) => {
+      if (codeLensArg && typeof codeLensArg.sql === "string" && codeLensArg.sql.trim().length > 0) {
+        const targetDoc =
+          (codeLensArg.documentUri
+            ? workspace.textDocuments.find(d => d.uri.toString() === codeLensArg.documentUri)
+            : undefined) ?? window.activeTextEditor?.document;
+        const origin: BatchOrigin | undefined = targetDoc
+          ? { document: targetDoc, sql: codeLensArg.sql, baseOffset: codeLensArg.baseOffset ?? 0 }
+          : undefined;
+        runSqlBatch(codeLensArg.sql, origin);
+        return;
+      }
+
       const editor = window.activeTextEditor;
       if (!editor || editor.document.languageId !== "sql") {
         logger.showError("Open a .sql file and place your cursor in a query first.");
@@ -2904,7 +2936,7 @@ export function activate(context: ExtensionContext) {
 
   /* COMMAND: show the graphical (diagram) query plan for the active SQL */
   context.subscriptions.push(
-    commands.registerCommand("firebird.showEstimatedPlan", () => {
+    commands.registerCommand("firebird.showEstimatedPlan", (sqlArg?: string) => {
       // Capture the editor's SQL *before* the webview opens.
       //
       // The plan is fetched when the webview reports "ready", by which point the webview itself is
@@ -2912,6 +2944,10 @@ export function activate(context: ExtensionContext) {
       // resolving the SQL then produced "No SQL document opened!" even with a .sql file right
       // there. Found by the Playwright tier (docs/roadmap/webview-ui-testing.md); it had been
       // written off as a test limitation before that.
+      if (typeof sqlArg === "string" && sqlArg.trim().length > 0) {
+        firebirdQueryPlanView.open(sqlArg);
+        return;
+      }
       const editor = window.activeTextEditor;
       const sql = editor?.document.languageId === "sql"
         ? (editor.selection.isEmpty ? editor.document.getText() : editor.document.getText(editor.selection))

@@ -4,14 +4,19 @@ import { HoverProvider } from "./hoverProvider";
 import { SqlDocumentSymbolProvider } from "./documentSymbolProvider";
 import { SqlDefinitionProvider, DdlDocumentProvider } from "./definitionProvider";
 import { SqlFormattingProvider } from "./formattingProvider";
+import { SqlSignatureHelpProvider } from "./signatureHelpProvider";
+import { SqlCodeLensProvider } from "./codeLensProvider";
 import { DDL_SCHEME } from "./definition-model";
 import { FirebirdSchema, Schema } from "../interfaces";
 
 export default class LanguageServer implements Disposable {
   private subscriptions: Disposable[];
   private schemaHandler?: (doc: TextDocument) => Thenable<FirebirdSchema>;
+  private connectionLabelHandler?: (doc: TextDocument) => string | undefined;
   private completionProvider: CompletionProvider;
   private hoverProvider: HoverProvider;
+  private signatureHelpProvider: SqlSignatureHelpProvider;
+  private codeLensProvider: SqlCodeLensProvider;
 
   constructor() {
     this.subscriptions = [];
@@ -36,7 +41,17 @@ export default class LanguageServer implements Disposable {
         this.schemaHandler ? this.schemaHandler(doc) : Promise.resolve({} as Schema.Database),
     });
 
-    // enable completion, hover, symbols, definition for file, untitled, and notebook cells
+    this.signatureHelpProvider = new SqlSignatureHelpProvider({
+      provideSchema: doc =>
+        this.schemaHandler ? this.schemaHandler(doc) : Promise.resolve({} as Schema.Database),
+    });
+
+    this.codeLensProvider = new SqlCodeLensProvider(
+      () => workspace.getConfiguration("firebird").get<boolean>("editor.codeLens.enabled", true),
+      doc => (this.connectionLabelHandler ? this.connectionLabelHandler(doc) : undefined)
+    );
+
+    // enable completion, hover, signature help, symbols, definition for file, untitled, and notebook cells
     const documentSelector = [
       { scheme: "file", language: "sql" },
       { scheme: "untitled", language: "sql" },
@@ -44,6 +59,14 @@ export default class LanguageServer implements Disposable {
     ];
     this.subscriptions.push(languages.registerCompletionItemProvider(documentSelector, this.completionProvider, "*", "."));
     this.subscriptions.push(languages.registerHoverProvider(documentSelector, this.hoverProvider));
+    this.subscriptions.push(languages.registerSignatureHelpProvider(documentSelector, this.signatureHelpProvider, "(", ","));
+    // CodeLens applies to .sql / untitled editors (notebook cells already have native Run buttons).
+    const editorSelector = [
+      { scheme: "file", language: "sql" },
+      { scheme: "untitled", language: "sql" },
+    ];
+    this.subscriptions.push(languages.registerCodeLensProvider(editorSelector, this.codeLensProvider));
+    this.subscriptions.push(this.codeLensProvider);
     // Needs no schema and no connection — pure text analysis over the statement splitter.
     this.subscriptions.push(languages.registerDocumentSymbolProvider(documentSelector, new SqlDocumentSymbolProvider()));
 
@@ -70,6 +93,14 @@ export default class LanguageServer implements Disposable {
 
   setSchemaHandler(schemaHandler: (doc: TextDocument) => Thenable<FirebirdSchema>) {
     this.schemaHandler = schemaHandler;
+  }
+
+  setConnectionLabelHandler(handler: (doc: TextDocument) => string | undefined) {
+    this.connectionLabelHandler = handler;
+  }
+
+  refreshCodeLenses() {
+    this.codeLensProvider.refresh();
   }
 
   dispose() {

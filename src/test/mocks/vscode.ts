@@ -66,9 +66,46 @@ export function createDiagnosticCollection(_name?: string) {
   };
 }
 
+// ── SignatureHelp & CodeLens ──────────────────────────────────────────────────
+export class ParameterInformation {
+  constructor(
+    public label: string | [number, number],
+    public documentation?: string | MarkdownString
+  ) {}
+}
+
+export class SignatureInformation {
+  public parameters: ParameterInformation[] = [];
+  constructor(
+    public label: string,
+    public documentation?: string | MarkdownString
+  ) {}
+}
+
+export class SignatureHelp {
+  public signatures: SignatureInformation[] = [];
+  public activeSignature = 0;
+  public activeParameter = 0;
+}
+
+export class CodeLens {
+  public command?: { title: string; command: string; tooltip?: string; arguments?: any[] };
+  constructor(
+    public range: Range,
+    command?: { title: string; command: string; tooltip?: string; arguments?: any[] }
+  ) {
+    this.command = command;
+  }
+  get isResolved(): boolean {
+    return Boolean(this.command);
+  }
+}
+
 // ── languages namespace ───────────────────────────────────────────────────────
 export const languages = {
   createDiagnosticCollection,
+  registerSignatureHelpProvider: (_selector: any, _provider: any, ..._triggers: string[]) => ({ dispose: () => { /* no-op */ } }),
+  registerCodeLensProvider: (_selector: any, _provider: any) => ({ dispose: () => { /* no-op */ } }),
 };
 
 // ── TreeItemCollapsibleState ──────────────────────────────────────────────────

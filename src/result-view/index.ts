@@ -66,6 +66,11 @@ export interface PreparedResultSet {
    * `truncatedFrom` on purpose: reporting the probe's count as a total would be a lie.
    */
   moreRows?: boolean;
+  /**
+   * Set when rows were dropped because the serialized payload exceeded `firebird.maxResultBytes`
+   * rather than (or in addition to) `firebird.maxResultRows`.
+   */
+  truncatedByBytes?: boolean;
   /** Present when this result can be re-issued as a window of itself (docs/roadmap/large-result-sets.md, phase 2). */
   paging?: PagingInfo;
 }
@@ -781,6 +786,7 @@ export default class ResultView extends QueryResultsView implements Disposable {
     tableBody: string[][];
     recordsPerPage: string;
     truncatedFrom?: number;
+    truncatedByBytes?: boolean;
     moreRows?: boolean;
   } {
     const decoder = new TextDecoder();
@@ -795,14 +801,17 @@ export default class ResultView extends QueryResultsView implements Disposable {
         tableHeader.push({ title: field });
       }
     }
-    const capped = capRows(this.resultSet, getOptions().maxResultRows);
-    capped.rows.forEach((row: any) => {
-      tableBody.push(encodeRow(row, decoder));
-    });
+    const opts = getOptions();
+    const capped = capRows(this.resultSet, opts.maxResultRows);
+    const encoded = capped.rows.map((row: any) => encodeRow(row, decoder));
+    const byteCapped = capEncodedRowsByBytes(encoded, opts.maxResultBytes, capped.truncatedFrom ?? this.resultSet.length);
+    for (const row of byteCapped.rows) {
+      tableBody.push(row);
+    }
     // When the caller asked for one row more than it displays, the extra row proves there are more
     // but says nothing about how many — so `truncatedFrom`, which the grid renders as a total, must
     // not carry it. See PreparedResultSet.moreRows.
-    if (this.probedForMore) {
+    if (this.probedForMore && !byteCapped.truncatedByBytes) {
       return {
         tableHeader,
         tableBody,
@@ -810,7 +819,13 @@ export default class ResultView extends QueryResultsView implements Disposable {
         moreRows: capped.truncatedFrom != null || undefined,
       };
     }
-    return { tableHeader, tableBody, recordsPerPage: this.recordsPerPage, truncatedFrom: capped.truncatedFrom };
+    return {
+      tableHeader,
+      tableBody,
+      recordsPerPage: this.recordsPerPage,
+      truncatedFrom: byteCapped.truncatedFrom ?? capped.truncatedFrom,
+      truncatedByBytes: byteCapped.truncatedByBytes,
+    };
   }
 
   private prepareBatchResult(r: BatchResult): PreparedResultSet {
@@ -833,13 +848,18 @@ export default class ResultView extends QueryResultsView implements Disposable {
     }
 
     const tableHeader = Object.keys(r.rows[0]).map(f => ({ title: f }));
-    const capped = capRows(r.rows, getOptions().maxResultRows);
-    const tableBody = capped.rows.map((row: any) => encodeRow(row, decoder));
+    const opts = getOptions();
+    const capped = capRows(r.rows, opts.maxResultRows);
+    const encoded = capped.rows.map((row: any) => encodeRow(row, decoder));
+    const byteCapped = capEncodedRowsByBytes(encoded, opts.maxResultBytes, capped.truncatedFrom ?? r.rows.length);
+    const tableBody = byteCapped.rows;
     // rowCount stays the number of rows actually shown, so the grid's own count never disagrees
     // with what is in it; `truncatedFrom` is what tells the user rows were dropped.
     return {
-      sql, fullSql, tableHeader, tableBody, rowCount: capped.rows.length, durationMs: r.durationMs,
-      startedAt: r.startedAt, attachmentId: r.attachmentId, editableTable, truncatedFrom: capped.truncatedFrom,
+      sql, fullSql, tableHeader, tableBody, rowCount: tableBody.length, durationMs: r.durationMs,
+      startedAt: r.startedAt, attachmentId: r.attachmentId, editableTable,
+      truncatedFrom: byteCapped.truncatedFrom ?? capped.truncatedFrom,
+      truncatedByBytes: byteCapped.truncatedByBytes,
     };
   }
 }
@@ -890,6 +910,42 @@ export function capRows<T>(rows: T[], maxRows: number): { rows: T[]; truncatedFr
     return { rows };
   }
   return { rows: rows.slice(0, maxRows), truncatedFrom: rows.length };
+}
+
+/**
+ * Applies the `firebird.maxResultBytes` serialized payload cap to encoded grid rows so wide BLOB
+ * or VARCHAR rows cannot overwhelm the webview even when row count is below `maxResultRows`.
+ * Always keeps at least the first row so a single oversized row still renders.
+ */
+export function capEncodedRowsByBytes(
+  encodedRows: string[][],
+  maxBytes: number,
+  originalCount?: number
+): { rows: string[][]; truncatedFrom?: number; truncatedByBytes?: boolean } {
+  if (!Number.isInteger(maxBytes) || maxBytes <= 0 || encodedRows.length <= 1) {
+    return { rows: encodedRows };
+  }
+
+  let totalBytes = 0;
+  const kept: string[][] = [];
+  for (let i = 0; i < encodedRows.length; i++) {
+    const row = encodedRows[i];
+    let rowBytes = 2; // JSON array brackets overhead
+    for (let c = 0; c < row.length; c++) {
+      rowBytes += Buffer.byteLength(row[c], "utf8") + 3; // quotes + comma overhead
+    }
+    if (kept.length > 0 && totalBytes + rowBytes > maxBytes) {
+      return {
+        rows: kept,
+        truncatedFrom: originalCount ?? encodedRows.length,
+        truncatedByBytes: true,
+      };
+    }
+    kept.push(row);
+    totalBytes += rowBytes;
+  }
+
+  return { rows: kept };
 }
 
 /**

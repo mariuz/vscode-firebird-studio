@@ -1067,6 +1067,26 @@
           "default": 10000,
           "description": "Maximum number of rows a query result will show. 'Select All Records' asks the server for at most this many (a FIRST clause), and any larger result is trimmed before it reaches the results view, which says so when it happens. Use 0 for no limit."
         },
+        "firebird.maxResultBytes": {
+          "type": "integer",
+          "default": 52428800,
+          "minimum": 0,
+          "description": "Maximum approximate UTF-8 payload size in bytes sent to the Query Results webview per result set (default 50 MB). Guards against wide BLOB/VARCHAR rows overwhelming the UI even when row count is small; at least one row is always kept. Use 0 for no limit."
+        },
+        "firebird.editor.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inline CodeLens actions (active connection, Run, and Explain Plan) above statements in SQL editors."
+        },
+        "firebird.explorer.defaultGroupExpansion": {
+          "type": "string",
+          "enum": [
+            "collapsed",
+            "expanded"
+          ],
+          "default": "collapsed",
+          "description": "Default expansion state for host and connection-group folders in the Firebird Object Explorer."
+        },
         "firebird.maxTablesCount": {
           "type": "integer",
           "default": 10,
@@ -2431,17 +2451,14 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "bindings": "^1.5.0",
     "node-addon-api": "^5.0.0",
-    "node-firebird": "^2.14.2",
-    "node-firebird-driver": "file:vendor/node-firebird-driver-3.6.0-git.e05c619.tgz",
-    "node-firebird-driver-native": "^3.6.0",
-    "node-firebird-native-api": "^3.2.0",
+    "node-firebird": "^2.28.0",
+    "node-firebird-driver": "^3.7.1",
+    "node-firebird-driver-native": "^3.7.1",
+    "node-firebird-native-api": "^3.3.0",
     "node-gyp": "^9.3.0",
     "ssh2": "^1.17.0",
     "uuid": "^8.3.2",
     "zod": "^4.4.3"
-  },
-  "overrides": {
-    "node-firebird-driver": "file:vendor/node-firebird-driver-3.6.0-git.e05c619.tgz"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

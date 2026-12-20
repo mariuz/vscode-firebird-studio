@@ -1,6 +1,7 @@
 import { ExtensionContext, TreeItem, TreeItemCollapsibleState, Uri } from "vscode";
 import { join } from "path";
 import { Constants } from "../config/constants";
+import { getOptions } from "../config";
 import { FirebirdTreeDataProvider } from "../firebirdTreeDataProvider";
 import { NodeDatabase } from "./";
 import { ConnectionOptions, FirebirdTree } from "../interfaces";
@@ -19,9 +20,12 @@ export class NodeHost implements FirebirdTree {
   public getTreeItem(context: ExtensionContext): TreeItem {
     const isEmbedded = !this.isExplicitGroup && this.host === "(embedded)";
     const tooltipPrefix = this.isExplicitGroup ? "[GROUP]" : "[HOST]";
+    const collapsibleState = getOptions().defaultGroupExpansion === "expanded"
+      ? TreeItemCollapsibleState.Expanded
+      : TreeItemCollapsibleState.Collapsed;
     return {
       label: isEmbedded ? "Embedded" : this.host,
-      collapsibleState: TreeItemCollapsibleState.Collapsed,
+      collapsibleState,
       contextValue: "host",
       tooltip: isEmbedded
         ? "[EMBEDDED] Local Firebird databases"

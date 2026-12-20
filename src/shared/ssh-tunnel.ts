@@ -9,7 +9,9 @@
 
 import { Client as SshClient, ConnectConfig } from "ssh2";
 import { createServer, Server } from "net";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
+import { homedir } from "os";
+import { join } from "path";
 import type * as Firebird from "node-firebird";
 import type { Attachment } from "node-firebird-driver-native";
 import type { ClientI, TransactionRequestOptions } from "./driver";
@@ -29,8 +31,161 @@ export interface SshTunnelCredentials {
   password?: string;
 }
 
+export const WINDOWS_OPENSSH_AGENT_PIPE = "\\\\.\\pipe\\openssh-ssh-agent";
+
+export interface ResolveSshAgentOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  /** Override `~/.ssh/config` text directly (used by unit tests to stay isolated from host config). */
+  sshConfigContent?: string | null;
+  /** Checks whether the Windows OpenSSH named pipe exists (injectable for cross-platform tests). */
+  pipeExists?: (pipePath: string) => boolean;
+}
+
+function matchSshHostPattern(pattern: string, host: string): boolean {
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i").test(host);
+}
+
+function matchesSshHostLine(patternsRaw: string, host: string): boolean {
+  const tokens = patternsRaw.trim().split(/\s+/).filter(Boolean);
+  let matchedPositive = false;
+  for (const token of tokens) {
+    if (token.startsWith("!")) {
+      if (matchSshHostPattern(token.slice(1), host)) {
+        return false;
+      }
+    } else if (matchSshHostPattern(token, host)) {
+      matchedPositive = true;
+    }
+  }
+  return matchedPositive;
+}
+
+/**
+ * Parses an OpenSSH `config` file and returns the first applicable `IdentityAgent` value for
+ * `host` (following OpenSSH's first-match-wins semantics across matching `Host` blocks).
+ */
+export function parseIdentityAgentFromSshConfig(configText: string, host: string): string | undefined {
+  let inMatchingHost = true; // Directives before any Host/Match block apply globally.
+  for (const rawLine of configText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const match = trimmed.match(/^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.+)$/);
+    if (!match) {
+      continue;
+    }
+    const key = match[1].toLowerCase();
+    const rawValue = match[2].trim();
+    if (key === "host") {
+      inMatchingHost = matchesSshHostLine(rawValue, host);
+      continue;
+    }
+    if (key === "match") {
+      inMatchingHost = false;
+      continue;
+    }
+    if (key === "identityagent" && inMatchingHost) {
+      // Unquote `"..."` values (common for 1Password / macOS Group Containers paths containing spaces).
+      if (rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+        return rawValue.slice(1, -1);
+      }
+      // Strip trailing inline comment when unquoted.
+      return rawValue.replace(/\s+#.*$/, "").trim();
+    }
+  }
+  return undefined;
+}
+
+function expandIdentityAgentPath(
+  value: string,
+  env: NodeJS.ProcessEnv,
+  homeDir: string
+): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.toLowerCase() === "none") {
+    throw new Error('SSH tunnel: IdentityAgent is set to "none" in ~/.ssh/config for this host.');
+  }
+  if (trimmed === "SSH_AUTH_SOCK") {
+    return env.SSH_AUTH_SOCK?.trim() || undefined;
+  }
+  const envMatch = trimmed.match(/^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/);
+  if (envMatch) {
+    const varName = envMatch[1] || envMatch[2];
+    return env[varName]?.trim() || undefined;
+  }
+  if (trimmed === "~") {
+    return homeDir;
+  }
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return join(homeDir, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+/**
+ * Resolves the SSH agent socket/pipe for `authMethod: "agent"`:
+ * 1. `~/.ssh/config` `IdentityAgent` directive for `host` (1Password, Secretive, KeePassXC, custom sockets)
+ * 2. `SSH_AUTH_SOCK` environment variable
+ * 3. On Windows: Windows OpenSSH Authentication Agent named pipe (`\\.\pipe\openssh-ssh-agent`) when available,
+ *    falling back to PuTTY Pageant (`"pageant"`).
+ */
+export function resolveSshAgent(host: string, opts: ResolveSshAgentOptions = {}): string {
+  const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
+  const homeDir = opts.homeDir ?? homedir();
+
+  let sshConfigText: string | undefined;
+  if (opts.sshConfigContent !== undefined) {
+    sshConfigText = opts.sshConfigContent ?? undefined;
+  } else {
+    try {
+      sshConfigText = readFileSync(join(homeDir, ".ssh", "config"), "utf8");
+    } catch {
+      sshConfigText = undefined;
+    }
+  }
+
+  if (sshConfigText) {
+    const configuredAgent = parseIdentityAgentFromSshConfig(sshConfigText, host);
+    if (configuredAgent) {
+      const resolved = expandIdentityAgentPath(configuredAgent, env, homeDir);
+      if (resolved) {
+        return resolved;
+      }
+    }
+  }
+
+  const sock = env.SSH_AUTH_SOCK?.trim();
+  if (sock) {
+    return sock;
+  }
+
+  if (platform === "win32") {
+    const checkPipe = opts.pipeExists ?? ((p: string) => existsSync(p));
+    return checkPipe(WINDOWS_OPENSSH_AGENT_PIPE) ? WINDOWS_OPENSSH_AGENT_PIPE : "pageant";
+  }
+
+  throw new Error(
+    'SSH tunnel: authMethod is "agent" but no SSH agent was found (neither SSH_AUTH_SOCK nor ~/.ssh/config IdentityAgent is configured).'
+  );
+}
+
 /** Pure — exported for unit testing without a real SSH server/socket. */
-export function buildConnectConfig(tunnel: SshTunnelOptions, credentials: SshTunnelCredentials): ConnectConfig {
+export function buildConnectConfig(
+  tunnel: SshTunnelOptions,
+  credentials: SshTunnelCredentials,
+  agentOptions?: ResolveSshAgentOptions
+): ConnectConfig {
   const config: ConnectConfig = {
     host: tunnel.host,
     port: tunnel.port,
@@ -56,11 +211,7 @@ export function buildConnectConfig(tunnel: SshTunnelOptions, credentials: SshTun
       }
       return config;
     case "agent": {
-      const agent = process.env.SSH_AUTH_SOCK ?? (process.platform === "win32" ? "pageant" : undefined);
-      if (!agent) {
-        throw new Error("SSH tunnel: authMethod is \"agent\" but no SSH agent was found (SSH_AUTH_SOCK is not set).");
-      }
-      config.agent = agent;
+      config.agent = resolveSshAgent(tunnel.host, agentOptions);
       return config;
     }
   }

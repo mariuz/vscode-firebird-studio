@@ -34,6 +34,8 @@ export class Global {
   }> = [];
   private static firebirdStatusBarItem: StatusBarItem;
   public static context: ExtensionContext;
+  /** Optional listener notified whenever global or per-editor active connection bindings change. */
+  public static onActiveConnectionChanged?: () => void;
 
   public static getActiveUri(): string | undefined {
     try {
@@ -69,10 +71,12 @@ export class Global {
 
   public static setEditorConnection(uri: string, conn: ConnectionOptions | null): void {
     this.editorConnections.set(uri, conn);
+    this.onActiveConnectionChanged?.();
   }
 
   public static removeEditorConnection(uri: string): void {
     this.editorConnections.delete(uri);
+    this.onActiveConnectionChanged?.();
   }
 
   public static get globalActiveConnection(): ConnectionOptions | undefined {
@@ -224,6 +228,7 @@ export class Global {
     } else {
       this.clearStatusBarItem();
     }
+    this.onActiveConnectionChanged?.();
   }
 
   private static async addToRecent(id: string): Promise<void> {

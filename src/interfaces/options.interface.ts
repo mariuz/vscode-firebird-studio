@@ -4,6 +4,12 @@ export interface Options {
   mockarooApiKey: string | null;
   maxTablesCount: number;
   maxResultRows: number;
+  /** Maximum approximate UTF-8 payload size in bytes sent to the Query Results webview per result set. 0 = unlimited. */
+  maxResultBytes: number;
+  /** Show inline CodeLens actions (connection switcher, Run, Explain Plan) in SQL editors. */
+  editorCodeLensEnabled: boolean;
+  /** Default expansion state for host/group folders in Object Explorer. */
+  defaultGroupExpansion: "collapsed" | "expanded";
   codeCompletionKeywords: boolean;
   codeCompletionDatabase: boolean;
   logLevel: string;

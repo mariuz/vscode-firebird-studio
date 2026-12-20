@@ -12,6 +12,9 @@ export function getOptions() {
     mockarooApiKey: _mockarooApiKey(),
     maxTablesCount: _maxTablesCount(),
     maxResultRows: _maxResultRows(),
+    maxResultBytes: _maxResultBytes(),
+    editorCodeLensEnabled: _editorCodeLensEnabled(),
+    defaultGroupExpansion: _defaultGroupExpansion(),
     codeCompletionKeywords: _codeCompletionKeywords(),
     codeCompletionDatabase: _codeCompletionDatabase(),
     logLevel: _logLevel(),
@@ -93,6 +96,38 @@ function _maxResultRows(): number {
     return fallback;
   }
   return configured;
+}
+
+function _maxResultBytes(): number {
+  const configured: any = getConfig().get("maxResultBytes");
+  const fallback: number = properties["firebird.maxResultBytes"]["default"];
+
+  if (configured === undefined) {
+    return fallback;
+  }
+  if (typeof configured !== "number" || !Number.isInteger(configured) || configured < 0) {
+    logger.error("Invalid settings detected in Max Result Bytes. Fallback to default value.");
+    return fallback;
+  }
+  return configured;
+}
+
+function _editorCodeLensEnabled(): boolean {
+  const configured: any = getConfig().get("editor.codeLens.enabled");
+  const fallback: boolean = properties["firebird.editor.codeLens.enabled"]["default"];
+  if (typeof configured !== "boolean") {
+    return fallback;
+  }
+  return configured;
+}
+
+function _defaultGroupExpansion(): "collapsed" | "expanded" {
+  const configured: any = getConfig().get("explorer.defaultGroupExpansion");
+  const fallback: "collapsed" | "expanded" = properties["firebird.explorer.defaultGroupExpansion"]["default"];
+  if (configured === "collapsed" || configured === "expanded") {
+    return configured;
+  }
+  return fallback;
 }
 
 function _maxTablesCount(): number {
