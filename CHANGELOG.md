@@ -2,6 +2,41 @@
 
 All notable changes to the "vscode-firebird-studio" extension will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- **The Query Results grid rendered HTML markup inside string cells instead of plain text.** Query values containing `<script>`, `<img onerror=...>`, or XML/HTML fragments were injected unescaped by the custom cell renderer. All cell values are now strictly HTML-escaped while displaying SQL `NULL` values with a distinct italic pill (`firebird.resultsGrid.highlightNullValues`, `true` by default).
+- **Switching the active connection redirected follow-up actions on already-open results to the wrong database.** Pagination (`Next ›` / `‹ Previous`), server-side filter/sort, execution plan inspection, table diagrams, and **Edit Data (`Apply`)** previously read `Global.activeConnection` at click time instead of the connection that produced the result set. Each result session now binds to its originating `ConnectionOptions` and names the database in the Query Results tab title (`Query Results — sales.fdb · CUSTOMERS`).
+- **Saving an untitled SQL query (`Save As`) dropped its per-editor connection binding and timeline history.** Saving `untitled:Untitled-1` to disk as a `.sql` file now carries over both its per-editor Firebird connection and its recorded query execution history (`QueryHistoryProvider.retargetDocument`). Creating a new query from a host, database, table, view, or schema node also binds the newly opened editor explicitly rather than leaving it dependent on the global fallback.
+- **Global Object Search (`Ctrl+Alt+O`) stripped port, user, role, and password when invoked without a tree node.** `firebird.globalSearch` previously fell back to the cross-extension `getActiveConnection()` summary (which omits credentials and port) rather than `Global.activeConnection`. It now uses the full active connection and `NodeDatabase.getDbDetails()`, and `Create Table` (`firebird.table.createTable`) resolves the clicked **Tables** folder's connection and guards cleanly when no connection is active.
+- **Query Results tabs discarded unsaved inline edits and scroll position when hidden.** Editor-hosted result panels now retain webview context when backgrounded so staged row edits, filter state, and scroll positions survive tab switches.
+
+### Changed
+
+- **Quiet background activation in non-Firebird workspaces and agent-managed windows.** When VS Code (or Copilot Chat) activates Firebird Studio in the background via `onLanguageModelTool` or MCP discovery in a workspace with no `.vscode/firebird.json` and no open `.sql` / `.fbnb` files, the extension skips eager global default-connection attachment and creates MCP audit files/watchers lazily on demand. Inside VS Code 1.150+ Agents windows (`workspace.isAgentManaged`), unsolicited What's New notifications (preserving `LastShownVersionKey` for the user's next regular window) and auto-connect toasts are suppressed.
+- **Copilot `firebird_runWriteQuery` confirmation prompt now names the connection and target tables.** Instead of showing only an internal connection UUID, the write confirmation resolves the human-readable connection label, lists target tables in the prompt title, and warns upfront if write access (`Toggle MCP Server Write Access`) is disabled on that connection.
+- **Trusted Publishing (`vsce publish --oidc`) support in `.github/workflows/release.yml`.** Release automation now runs on Node 24 with `id-token: write` and publishes via OIDC when `vars.VSCE_TRUSTED_PUBLISHING == 'true'`, falling back to `VSCE_PAT` otherwise (documented in `PUBLISHING.md`).
+
+### Added
+
+- **Firebird 5.0+ `RDB$PROFILER` SQL/PSQL Script Profiler (`Firebird: Profile SQL / PSQL Script (Firebird 5+)`).** Starts a server-side `RDB$PROFILER` session, executes the active SQL/PSQL script, flushes profile data, and opens an interactive report showing per-routine invocation counts, cumulative/min/avg/max elapsed durations, record I/O stats, and a top hotspots line-by-line source table (`PLG$PROF_*`), with graceful guidance when `DefaultProfilerPlugin` is unavailable or the server is older than Firebird 5.0.
+- **Structural Execution Plan Comparison (`Firebird: Compare Execution Plans...`).** Parses two Firebird `PLAN (...)` expressions into normalized access trees and compares them side-by-side (`NATURAL` ↔ `INDEX` scan transitions, added/removed index lookups, join-order changes, and optional actual `MON$RECORD_STATS` deltas), accessible from the Command Palette (two selected SQL statements or consecutive history runs) and via **Pin as Baseline** inside the Query Plan Viewer.
+- **Side-by-Side Multi-Results Layout (`tabs` | `split` | `stacked`) & Follow Active Editor.** View multiple result sets from a batch query simultaneously in a responsive side-by-side split grid or vertical stack (`firebird.results.multiResultsLayout` and toolbar switcher), and switch between each SQL editor's own cached result snapshot automatically as you change tabs (**Follow Editor** / **Pinned** toggle and `firebird.results.followActiveEditor`).
+- **Live Statement Progress (`MON$STATEMENTS` + `MON$RECORD_STATS`) & Query Cancellation Status Bar.** Running queries display an elapsed timer and click-to-cancel control in the status bar; statements running longer than 2 seconds poll a lightweight secondary monitoring attachment using the query's `CURRENT_CONNECTION` attachment ID to stream live sequential/indexed reads and write counts (`14.2k idx · 320 writes`).
+- **Formatted `.xlsx` Excel Export for Query Results and SQL Notebooks.** Zero-dependency OpenXML `.xlsx` writer producing native Excel workbooks with bold frozen header rows, numeric/boolean cell typing, auto-calculated column widths, and multi-sheet workbooks (one worksheet per batch result set or notebook cell).
+- **Per-File Query Execution History in VS Code's Timeline View (VS Code 1.145+).** Registers a `TimelineProvider` for `file` and `untitled` SQL documents (feature-detected at runtime while keeping `engines.vscode` at `^1.110.0`) so executions from the active `.sql` file appear alongside Git and Local History with statement preview, duration, connection label, and click-to-reopen.
+- **Nested Connection Groups in Object Explorer (`Clients/Acme/Prod`).** Slash-separated `group` paths now render arbitrary folder hierarchies in the connection tree instead of a single flat level, while collapsing trailing or duplicate slashes cleanly.
+- **Screen-Reader Announcements (`aria-live="polite"`) & Keyboard Grid Ergonomics.** Query completion summaries, active result-tab switches, and page navigation announce politely to assistive technologies. Added `Ctrl+Insert` cell copy, `firebird.resultsGrid.freezeFirstColumnByDefault`, `firebird.results.showBatchMessages`, and **Copy as Markdown Table**.
+- **Notebook & Results Grid "Copy As" Context Submenus and "Copy with Headers".** Right-clicking cells in SQL Notebook results or the Query Results grid provides **Copy** (TSV without headers), **Copy with Headers**, and **Copy As ▶** (CSV, JSON, Markdown Table, and Excel TSV).
+- **Visual Side-by-Side Schema Diff (`firebird.schemaDiff.visualDiff` / `vscode.diff`) & Diff Filtering.** Compare two database schemas directly in VS Code's native diff editor over virtual `firebird-schema://` documents with deterministic DDL snapshots (`renderSnapshotDDL`) and interactive object-category/action filtering (`firebird.schemaDiff.filter`).
+- **Customizable Performance Dashboard Tiles and Refresh Rate.** Toggle any of 9 Live Profiler metric tiles (`Connections`, `Cache Hit %`, `Page I/O`, `Record Reads`, `Active Statements`, `Lock Contention`, `Memory`, `Connections in Transaction`, `Oldest Open Transaction` via `firebird.profiler.dashboardTiles`) and adjust polling intervals down to 500 ms (`firebird.profiler.pollIntervalMs`).
+- **Interactive Getting Started Hub (`Firebird: Getting Started Hub`).** Guided webview hub for testing connections, exploring sample queries, and provisioning local Firebird containers.
+- **Connection Diagnostics & Latency Breakdown (`Firebird: Diagnose Connection...`).** Step-by-step TCP reachability, wire handshake, authentication, and ping latency analyzer with actionable remediation hints.
+- **Saved Object Explorer Filter Presets.** Save, apply, and manage reusable substring filter presets across Object Explorer category folders.
+- **Heuristic Missing-Index Hints in Query Plan Viewer.** Surfaces actionable index recommendations and table index catalogue metadata alongside `PLAN` trees when `NATURAL` table scans are detected.
+- **Granular SQL Formatter Layout & Optional Query Completion Sounds.** Added `firebird.format.commaPlacement` (`"trailing"` | `"leading"`), `firebird.format.clauseIndentation` (`"none"` | `"subclauses"`), and zero-subprocess query completion audio cues (`firebird.query.playCompletionSound` and `firebird.query.completionSoundFile`).
+
 ## 0.3.0 - 2026-08-21
 
 ### Fixed
@@ -34,29 +69,6 @@ All notable changes to the "vscode-firebird-studio" extension will be documented
 - **Firebird Studio's editor tabs now have their own icons.** Query results, the Schema Designer, the query plan, the profiler and mock data all opened with the generic editor icon, so having several of them open at once left a tab strip you had to read word by word. Each now shows a distinct icon that follows your colour theme.
 
 ### Added
-
-- **Notebook & Results Grid "Copy As" Context Submenus and "Copy with Headers".** Right-clicking cells in SQL Notebook results or the Query Results grid now provides:
-  - **Copy**: copies selected cells directly as plain tab-separated values (TSV) without headers, matching standard spreadsheet paste behaviour.
-  - **Copy with Headers**: copies selected cells formatted as TSV with column headers included.
-  - **Copy As ▶** submenu: instant export of selection to CSV, JSON, Markdown Table, and Excel (TSV).
-- **Visual Side-by-Side Schema Diff (`firebird.schemaDiff.visualDiff` / `vscode.diff`).** Compare two database schemas directly inside VS Code's native diff editor with side-by-side or inline views, SQL syntax highlighting, folding of identical sections, and difference navigation (`Alt+F5` / `Shift+Alt+F5`).
-  - Generates deterministic, normalized Firebird DDL (`renderSnapshotDDL`) for tables, columns, views, stored procedures, and triggers.
-  - Serves virtual documents via `firebird-schema://` so no temporary files are written to disk.
-  - Fully supports interactive object-type and name pattern filtering (`firebird.schemaDiff.filter`).
-  - Available from the Command Palette (**Firebird: Schema Diff (Side-by-Side Visual Diff)**), database node right-click context menu, and the interactive schema diff output format picker.
-
-- **Customizable Performance Dashboard tiles and refresh rate.** The Live Profiler's **Dashboard** view now supports 9 user-selectable metric tiles:
-  - **Connections** (number of attached clients)
-  - **Cache Hit %** (page cache hit percentage)
-  - **Page I/O** (physical page reads & writes/sec)
-  - **Record Reads** (sequential vs. indexed reads/sec with indexed % detail)
-  - **Active Statements** (attachments actively executing a query)
-  - **Lock Contention** (record lock waits and conflicts/sec)
-  - **Memory** (attachment pool memory used and allocated)
-  - **Connections in Transaction** (open transaction counts with isolation breakdown)
-  - **Oldest Open Transaction** (duration of the oldest active transaction)
-  Use the new **Tiles…** dropdown in the dashboard toolbar to toggle tiles on or off or reset to defaults (saved to `firebird.profiler.dashboardTiles`). A new **Refresh** selector in the main toolbar allows changing the poll interval from 1s to 60s (or custom), saved to `firebird.profiler.pollIntervalMs` (minimum 500ms). Both settings sync bidirectionally with VS Code settings.
-
 
 - **Autocompletion no longer re-reads the whole schema on every keystroke.** Each completion (and each hover) opened a new database connection and re-ran two catalogue queries — one of which names every table in the database — and never closed the connection afterwards. On a large database that made typing progressively slower and left a growing number of open attachments on the server. The schema is now cached for 30 seconds, and refreshing the connection tree or switching connections picks up changes immediately. Measured against a real server: the second and third completions went from 29 ms and three open connections to under 1 ms and one.
 - **Autocompletion now gives up waiting rather than hanging.** If the schema takes too long, Firebird Studio offers its keyword list straight away instead of nothing, and the table and column names appear as soon as the schema arrives. `firebird.intelliSense.completionTimeoutMs` sets how long it waits (3 seconds by default; `0` waits indefinitely, which is what previous versions did).

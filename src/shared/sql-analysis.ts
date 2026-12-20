@@ -23,6 +23,80 @@ export function extractTableNames(sql: string): string[] {
   return Array.from(names);
 }
 
+const WRITE_TARGET_IDENT = '(?:"(?:""|[^"])+"|[A-Z_$][A-Z0-9_$]*)';
+const WRITE_TARGET_RE = new RegExp(
+  `^(?:UPDATE\\s+OR\\s+INSERT\\s+INTO|INSERT\\s+INTO|DELETE\\s+FROM|MERGE\\s+INTO|UPDATE(?!\\s+OR\\s+INSERT\\b))\\s+(${WRITE_TARGET_IDENT}(?:\\s*\\.\\s*${WRITE_TARGET_IDENT})?)`,
+  "i"
+);
+
+/** Strips SQL line/block comments outside quoted literals/identifiers while preserving double-quoted identifiers. */
+function stripCommentsPreservingQuotes(sql: string): string {
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) { j += 2; continue; }
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += sql.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      const end = sql.indexOf("\n", i + 2);
+      if (end === -1) { break; }
+      out += "\n";
+      i = end + 1;
+      continue;
+    }
+    if (ch === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end === -1) { break; }
+      out += " ";
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Normalizes a possibly schema-qualified SQL identifier: unquoted parts fold to uppercase, quoted parts keep their case. */
+function normalizeTargetIdentifier(raw: string): string {
+  const parts = raw.match(new RegExp(WRITE_TARGET_IDENT, "gi"));
+  if (!parts) {
+    return raw.trim().toUpperCase();
+  }
+  return parts
+    .map(part => (part.startsWith('"') ? part : part.toUpperCase()))
+    .join(".");
+}
+
+/**
+ * Extracts target table names modified by DML write statements (`INSERT INTO`, `UPDATE`,
+ * `UPDATE OR INSERT INTO`, `DELETE FROM`, `MERGE INTO`). Only inspects the leading write target
+ * of each statement so tables referenced in subqueries (`FROM ...`) are not misreported as write targets.
+ */
+export function extractWriteTargetTables(sql: string): string[] {
+  const names = new Set<string>();
+  for (const stmt of splitStatements(sql)) {
+    const cleaned = stripCommentsPreservingQuotes(stmt).trim();
+    const m = WRITE_TARGET_RE.exec(cleaned);
+    if (m) {
+      names.add(normalizeTargetIdentifier(m[1]));
+    }
+  }
+  return Array.from(names);
+}
+
 /** Builds the index-metadata query used by the NodeClient (non-native-driver) execution-plan fallback. */
 export function buildIndexMetadataQuery(tables: string[]): string {
   const placeholders = tables.map(() => "?").join(", ");

@@ -1,9 +1,9 @@
-import {ExtensionContext, TreeItem, TreeItemCollapsibleState, Uri, window, commands} from "vscode";
+import {ExtensionContext, TreeItem, TreeItemCollapsibleState, Uri, commands} from "vscode";
 import {join} from "path";
 import {ConnectionOptions, FirebirdTree} from "../interfaces";
 import {NodeInfo} from "./node-info";
 import {logger} from "../logger/logger";
-import {getObjectFilter, setObjectFilter, clearObjectFilter, showFilterPicker, promptSaveFilterPreset, promptManageFilterPresets, getAllFilterPresets} from "../shared/object-explorer-filter";
+import {getObjectFilter, clearObjectFilter, showFilterPicker, promptSaveFilterPreset, promptManageFilterPresets, getAllFilterPresets} from "../shared/object-explorer-filter";
 import {Global} from "../shared/global";
 
 export class NodeCategoryFolder implements FirebirdTree {
@@ -13,6 +13,10 @@ export class NodeCategoryFolder implements FirebirdTree {
     private readonly dbDetails: ConnectionOptions,
     private readonly childFactory: (dbDetails: ConnectionOptions) => Promise<FirebirdTree[]>
   ) {}
+
+  public getDbDetails(): ConnectionOptions {
+    return this.dbDetails;
+  }
 
   public getTreeItem(context: ExtensionContext): TreeItem {
     const filter = getObjectFilter(this.dbDetails.id, this.category);

@@ -273,7 +273,7 @@ export class Global {
     return undefined;
   }
 
-  public static async setActiveConnectionById(context: ExtensionContext, id: string): Promise<void> {
+  public static async setActiveConnectionById(_context: ExtensionContext, id: string): Promise<void> {
     const conn = await this.getConnectionById(id);
     if (conn) {
       this.activeConnection = conn;

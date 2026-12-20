@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import {
+  describeWriteConfirmation,
   getQueryPlanTool,
   getSchemaTool,
   listConnectionsTool,
@@ -262,5 +263,49 @@ suite('db-tools – run_write_query gate and audit trail', function () {
     };
     assert.strictEqual((await runWriteQueryTool(bare, 'writable', 'DELETE FROM T')).text, 'Statement executed successfully.');
     assert.strictEqual((await runWriteQueryTool(bare, 'read-only', 'DELETE FROM T')).isError, true);
+  });
+
+  test('describeWriteConfirmation resolves human-readable connection labels, target tables, and write-disabled warnings', function () {
+    const writableCopy = describeWriteConfirmation(CONNECTIONS, 'writable', 'UPDATE CUSTOMERS SET ACTIVE = 1 WHERE ID = 5');
+    assert.strictEqual(writableCopy.invocationMessage, 'Running a Firebird write statement on Writable');
+    assert.strictEqual(writableCopy.title, 'Run a write statement on CUSTOMERS (Writable)?');
+    assert.ok(writableCopy.markdownMessage.includes('Writable (id: writable)'));
+    assert.ok(!writableCopy.markdownMessage.includes('Write access is currently disabled'));
+
+    const readOnlyCopy = describeWriteConfirmation(CONNECTIONS, 'read-only', 'DELETE FROM ORDERS WHERE ID = 9');
+    assert.strictEqual(readOnlyCopy.title, 'Run a write statement on ORDERS (Read Only)?');
+    assert.ok(readOnlyCopy.markdownMessage.includes('Write access is currently disabled'));
+
+    const sameLabelConn: ToolConnectionInfo[] = [
+      { id: 'local-db', label: 'local-db', host: 'localhost', database: '/tmp/l.fdb', writeEnabled: true },
+    ];
+    const noTableCopy = describeWriteConfirmation(sameLabelConn, 'local-db', 'EXECUTE PROCEDURE DO_SOMETHING');
+    assert.strictEqual(noTableCopy.title, 'Run a write statement against local-db?');
+    assert.ok(noTableCopy.markdownMessage.includes('connection `local-db`'));
+
+    const unknownCopy = describeWriteConfirmation(CONNECTIONS, 'missing-uuid', 'INSERT INTO LOGS VALUES (1)');
+    assert.strictEqual(unknownCopy.invocationMessage, 'Running a Firebird write statement');
+    assert.strictEqual(unknownCopy.title, 'Run a write statement on LOGS (missing-uuid)?');
+    assert.ok(unknownCopy.markdownMessage.includes('connection `missing-uuid`'));
+
+    // Firebird UPDATE OR INSERT INTO should identify SETTINGS, not OR
+    const upsertCopy = describeWriteConfirmation(CONNECTIONS, 'writable', "UPDATE OR INSERT INTO settings (k, v) VALUES ('a', 'b')");
+    assert.strictEqual(upsertCopy.title, 'Run a write statement on SETTINGS (Writable)?');
+
+    // Subqueries in INSERT...SELECT should only name the target table being mutated
+    const insertSelectCopy = describeWriteConfirmation(
+      CONNECTIONS,
+      'writable',
+      '/* nightly archive */ INSERT INTO sales.archive SELECT * FROM orders WHERE closed = 1'
+    );
+    assert.strictEqual(insertSelectCopy.title, 'Run a write statement on SALES.ARCHIVE (Writable)?');
+
+    // Quoted schema-qualified identifiers keep their case
+    const quotedCopy = describeWriteConfirmation(CONNECTIONS, 'writable', 'UPDATE "Sales"."OrderItems" SET QTY = 2');
+    assert.strictEqual(quotedCopy.title, 'Run a write statement on "Sales"."OrderItems" (Writable)?');
+
+    // SELECT ... FOR UPDATE is not a DML write target
+    const forUpdateCopy = describeWriteConfirmation(CONNECTIONS, 'writable', 'SELECT * FROM CUSTOMERS FOR UPDATE');
+    assert.strictEqual(forUpdateCopy.title, 'Run a write statement against Writable?');
   });
 });

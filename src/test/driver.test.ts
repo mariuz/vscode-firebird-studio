@@ -21,7 +21,6 @@ import {
 import { ConnectionOptions, Options } from '../interfaces';
 import { CredentialStore } from '../shared/credential-store';
 import { createMockContext, CancellationTokenSource } from './mocks/vscode';
-import { QueryExecutionManager } from '../shared/query-execution-status';
 
 // ── Driver.constructResponse ──────────────────────────────────────────────────
 

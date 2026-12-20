@@ -7,7 +7,7 @@ import { ConnectionOptions } from "../interfaces";
 import { Constants, getOptions } from "../config";
 import { Global } from "../shared/global";
 import { CredentialStore } from "../shared/credential-store";
-import { getConnectionLabel, getDatabaseFileName } from "../shared/utils";
+import { getConnectionLabel } from "../shared/utils";
 import { loadWorkspaceConnections } from "../shared/workspace-config";
 import { attemptConnection } from "../shared/connection-wizard";
 import { probeDocker } from "../shared/executable-probe";

@@ -7,6 +7,7 @@ import { getConnectionLabel } from "../shared/utils";
 import { loadWorkspaceConnections } from "../shared/workspace-config";
 import { logger } from "../logger/logger";
 import {
+  describeWriteConfirmation,
   getQueryPlanTool,
   getSchemaTool,
   listConnectionsTool,
@@ -155,15 +156,17 @@ export function registerLanguageModelTools(context: vscode.ExtensionContext): vs
     // something, ask first". The mcpWriteEnabled gate inside runWriteQueryTool still applies on top
     // — a connection without it refuses the write even if the user confirms here.
     vscode.lm.registerTool<SqlInput>(TOOL_NAMES.runWriteQuery, {
-      prepareInvocation: async options => ({
-        invocationMessage: "Running a Firebird write statement",
-        confirmationMessages: {
-          title: "Run a write statement against Firebird?",
-          message: new vscode.MarkdownString(
-            `This will modify data on connection \`${options.input.connectionId}\`:\n\n\`\`\`sql\n${options.input.sql}\n\`\`\``
-          ),
-        },
-      }),
+      prepareInvocation: async options => {
+        const connections = await executor.listConnections();
+        const confirmation = describeWriteConfirmation(connections, options.input.connectionId, options.input.sql);
+        return {
+          invocationMessage: confirmation.invocationMessage,
+          confirmationMessages: {
+            title: confirmation.title,
+            message: new vscode.MarkdownString(confirmation.markdownMessage),
+          },
+        };
+      },
       invoke: async options => toToolResult(await runWriteQueryTool(executor, options.input.connectionId, options.input.sql)),
     }),
   ];

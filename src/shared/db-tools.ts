@@ -27,6 +27,7 @@ import {
   validateReadOnlyStatement,
   validateWriteStatement,
   extractTableNames,
+  extractWriteTargetTables,
   buildIndexMetadataQuery,
   renderIndexMetadataPlan,
 } from "./sql-analysis";
@@ -233,4 +234,44 @@ export async function runWriteQueryTool(executor: ToolExecutor, connectionId: st
     executor.audit?.({ connectionId, sql, success: false, error: message });
     return fail(`Write failed: ${message}`);
   }
+}
+
+export interface WriteConfirmationCopy {
+  invocationMessage: string;
+  title: string;
+  markdownMessage: string;
+}
+
+/**
+ * Builds human-readable confirmation copy for `firebird_runWriteQuery`'s `prepareInvocation()`
+ * hook using only finalized `LanguageModelToolConfirmationMessages` fields (`title` + `message`).
+ * Resolves the saved connection label (instead of showing a raw UUID) and surfaces target tables
+ * plus an early warning when `writeEnabled` is off.
+ */
+export function describeWriteConfirmation(
+  connections: readonly ToolConnectionInfo[],
+  connectionId: string,
+  sql: string
+): WriteConfirmationCopy {
+  const match = connections.find(c => c.id === connectionId);
+  const targetLabel = match ? match.label : connectionId;
+  const tables = extractWriteTargetTables(sql);
+  const invocationMessage = match
+    ? `Running a Firebird write statement on ${match.label}`
+    : "Running a Firebird write statement";
+  const title = tables.length > 0
+    ? `Run a write statement on ${tables.join(", ")} (${targetLabel})?`
+    : `Run a write statement against ${targetLabel}?`;
+  const connectionDisplay = match && match.label !== connectionId
+    ? `${match.label} (id: ${connectionId})`
+    : connectionId;
+  const writeWarning = match && !match.writeEnabled
+    ? "\n\n> **Note:** Write access is currently disabled on this connection (`Toggle MCP Server Write Access`)."
+    : "";
+
+  return {
+    invocationMessage,
+    title,
+    markdownMessage: `This will modify data on connection \`${connectionDisplay}\`:\n\n\`\`\`sql\n${sql}\n\`\`\`${writeWarning}`,
+  };
 }

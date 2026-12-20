@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { getOptions, PROFILER_DASHBOARD_TILES, MIN_PROFILER_POLL_INTERVAL_MS } from '../config';
+import { getOptions, PROFILER_DASHBOARD_TILES } from '../config';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const pkg = require('../../package.json');

@@ -1,5 +1,5 @@
 import {
-  ExtensionContext, ViewColumn, WebviewPanel, window, env, commands
+  ExtensionContext, ViewColumn, window
 } from "vscode";
 import * as cp from "node:child_process";
 import { ConnectionOptions } from "../interfaces";
@@ -100,7 +100,7 @@ export function restoreTarget(options: WizardRestoreOptions, dbDetails: Connecti
 
 export function showVisualBackupRestoreWizard(
   databaseNode?: any,
-  context?: ExtensionContext,
+  _context?: ExtensionContext,
   taskTracker?: TaskTracker,
   /**
    * The gbak to run, already resolved by the caller through `resolveGbakExecutable()` — the same
@@ -250,7 +250,6 @@ export function showVisualBackupRestoreWizard(
 }
 
 function buildWizardHtml(dbDetails?: ConnectionOptions): string {
-  const dbName = dbDetails ? getDatabaseFileName(dbDetails.database) : "Firebird Database";
   const defaultTarget = dbDetails ? `${dbDetails.host}/${dbDetails.port || 3050}:${dbDetails.database}` : "";
 
   return `<!DOCTYPE html>

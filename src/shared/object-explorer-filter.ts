@@ -230,7 +230,7 @@ export async function promptSaveFilterPreset(
 /**
  * Interactive prompt to manage and delete saved filter presets.
  */
-export async function promptManageFilterPresets(category?: string, connectionId?: string): Promise<void> {
+export async function promptManageFilterPresets(_category?: string, _connectionId?: string): Promise<void> {
   const saved = getSavedPresets();
   if (saved.length === 0) {
     window.showInformationMessage("No user-saved filter presets found.");

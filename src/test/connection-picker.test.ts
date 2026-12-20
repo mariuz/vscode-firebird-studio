@@ -17,7 +17,7 @@ suite('Connection Picker — Recent & Default Connections', function () {
     Global.context = ctx;
     showQuickPickOriginal = window.showQuickPick;
     capturedItems = [];
-    window.showQuickPick = (items: any, options?: any) => {
+    window.showQuickPick = (items: any, _options?: any) => {
       capturedItems = items;
       return Promise.resolve(undefined);
     };

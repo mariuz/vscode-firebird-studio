@@ -518,7 +518,6 @@ suite('Schema Diff – renderDiffMarkdown', function () {
 // ── Schema Diff Filtering ───────────────────────────────────────────────────
 
 import {
-  SchemaDiffFilter,
   DEFAULT_SCHEMA_DIFF_FILTER,
   isFilterActive,
   formatFilterSummary,

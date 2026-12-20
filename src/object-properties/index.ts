@@ -1,5 +1,5 @@
 import {
-  ExtensionContext, ViewColumn, WebviewPanel, window, Uri, env, commands
+  ExtensionContext, ViewColumn, WebviewPanel, window, env
 } from "vscode";
 import { ConnectionOptions } from "../interfaces";
 import { Driver } from "../shared/driver";
@@ -8,8 +8,8 @@ import {
   getTriggerBodyQuery, generatorCurrentValueQuery
 } from "../shared/queries";
 import {
-  buildViewCreateDDL, buildProcedureCreateDDL, buildTriggerCreateDDL,
-  buildGeneratorCreateDDL, buildDomainCreateDDL, buildExceptionCreateDDL, buildRoleCreateDDL
+  buildViewCreateDDL,
+  buildGeneratorCreateDDL, buildExceptionCreateDDL, buildRoleCreateDDL
 } from "../database-projects/project-model";
 import { normalizeDefault } from "../schema-designer/schema-graph";
 import { logger } from "../logger/logger";
@@ -25,7 +25,7 @@ let currentPanel: WebviewPanel | undefined;
 
 export async function showObjectProperties(
   targetNode: any,
-  context: ExtensionContext
+  _context: ExtensionContext
 ): Promise<void> {
   const target = resolveTarget(targetNode);
   if (!target || !target.dbDetails) {

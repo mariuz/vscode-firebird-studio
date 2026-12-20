@@ -141,7 +141,7 @@ export function analyzeAuthError(err: any, options: ConnectionOptions): string[]
 }
 
 /** Analyzes local filesystem errors for embedded databases. */
-export function analyzeFileError(err: any, filePath: string): string[] {
+export function analyzeFileError(_err: any, filePath: string): string[] {
   const suggestions: string[] = [
     `Local database file error for path "${filePath}".`,
     `Verify the file exists. If using a relative path, ensure it is relative to the active workspace folder.`,
@@ -531,7 +531,7 @@ export async function runConnectionDiagnostics(
 /** Helper running attachment and ping query steps. */
 async function runAuthAndPing(
   options: ConnectionOptions,
-  steps: DiagnosticStepResult[],
+  _steps: DiagnosticStepResult[],
   probes: DiagnosticProbes | undefined,
   onProgress: ((msg: string) => void) | undefined,
   getTime: () => number,

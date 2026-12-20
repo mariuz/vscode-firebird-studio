@@ -29,9 +29,9 @@
  *    the default output is safe (additive-only).
  */
 
-import { PublishDiff, TableDiff, ColumnChange } from '../database-projects/publish-model';
+import { PublishDiff, TableDiff } from '../database-projects/publish-model';
 import { SchemaTable, SchemaColumn, SchemaRelationship } from '../schema-designer/schema-graph';
-import { DomainSource, ViewSource, ProcedureSource, TriggerSource, columnTypeToDDL } from '../database-projects/project-model';
+import { columnTypeToDDL } from '../database-projects/project-model';
 
 export interface KnexMigrationOptions {
   /**
@@ -55,7 +55,7 @@ export interface KnexMigrationOptions {
  * Maps a Firebird column to the best-fit Knex `table.<method>(name)` call.
  * Where Knex has no direct equivalent the column is emitted via `table.specificType()`.
  */
-function columnToKnex(col: SchemaColumn, tableName: string, indent: string): string {
+function columnToKnex(col: SchemaColumn, _tableName: string, indent: string): string {
   const q = (s: string) => `'${s}'`;
   const name = q(col.name);
 

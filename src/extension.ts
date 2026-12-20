@@ -1,7 +1,7 @@
 import {ExtensionContext, window, commands, workspace, QuickPickItem} from "vscode";
 import {Constants, getOptions, getSchemaDiffFilter} from "./config";
 import {FirebirdTreeDataProvider} from "./firebirdTreeDataProvider";
-import {NodeHost, NodeDatabase, NodeTable, NodeField, NodeView, NodeProcedure, NodeTrigger, NodeGenerator, NodeDomain, NodeRole, NodeException, NodeUser, NodeIndex, NodeIndexFolder, NodeCategoryFolder} from "./nodes";
+import {NodeHost, NodeDatabase, NodeSchema, NodeTable, NodeField, NodeView, NodeProcedure, NodeTrigger, NodeGenerator, NodeDomain, NodeRole, NodeException, NodeUser, NodeIndex, NodeIndexFolder, NodeCategoryFolder} from "./nodes";
 import {Options, FirebirdTree, ConnectionOptions} from "./interfaces";
 import {connectionPicker, pickConnectionOptions} from "./shared/connection-picker";
 import {getEngineMajorVersion} from "./shared/engine-version";
@@ -916,7 +916,7 @@ export function activate(context: ExtensionContext) {
       } else if (arg && "database" in arg) {
         node = new NodeDatabase(arg as ConnectionOptions);
       } else {
-        node = await resolveDatabaseNode(arg as NodeDatabase);
+        node = await resolveDatabaseNode(undefined);
       }
       if (node) {
         await node.diagnoseConnection().catch((err: any) => logger.error(err));
@@ -1447,7 +1447,7 @@ export function activate(context: ExtensionContext) {
   /* COMMAND global object search */
   context.subscriptions.push(
     commands.registerCommand("firebird.globalSearch", async (databaseNode?: NodeDatabase) => {
-      const activeConn = databaseNode?.dbDetails ?? getActiveConnection();
+      const activeConn = databaseNode?.getDbDetails() ?? Global.activeConnection;
       if (!activeConn) {
         vscode.window.showErrorMessage("No active Firebird connection selected. Connect to a database or select a database node in Object Explorer.");
         return;
@@ -1537,8 +1537,13 @@ export function activate(context: ExtensionContext) {
 
   /* DDL: open the Schema Designer with a blank new table */
   context.subscriptions.push(
-    commands.registerCommand("firebird.table.createTable", () => {
-      firebirdSchemaDesigner.openNewTable(Global.activeConnection);
+    commands.registerCommand("firebird.table.createTable", (node?: { getDbDetails?: () => ConnectionOptions }) => {
+      const targetConn = node?.getDbDetails?.() ?? Global.activeConnection;
+      if (!targetConn) {
+        vscode.window.showErrorMessage("No active Firebird connection selected. Connect to a database or select a Tables folder in Object Explorer.");
+        return;
+      }
+      firebirdSchemaDesigner.openNewTable(targetConn);
     })
   );
 
